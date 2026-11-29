@@ -50,13 +50,22 @@ export class ConsolePlugin extends Plugin {
     return this.run(args, { ...options, command: "hardkas" });
   }
 
-  async run(args: string[], options?: { cwd?: string; command?: string; quiet?: boolean }): Promise<RunResult> {
+  /** `onOutput` hears stdout and stderr as they arrive (the Tests view reads vitest's progress lines from it). */
+  async run(args: string[], options?: { cwd?: string; command?: string; quiet?: boolean; onOutput?: (stream: "stdout" | "stderr", data: string) => void }): Promise<RunResult> {
     const state = useIde.getState();
     const label = `${options?.command ?? "hardkas"} ${args.join(" ")}`;
     const quiet = Boolean(options?.quiet); // background polling: no echo, no result block
     if (!quiet) state.log("command", label);
     state.setStatus(`Running: ${label}`);
-    const job = await api.jobs.run(args, { cwd: options?.cwd, command: options?.command, wait: quiet });
+    let job: JobSummary;
+    try {
+      job = await api.jobs.run(args, { cwd: options?.cwd, command: options?.command, wait: quiet });
+    } catch (e) {
+      // The command never started (the folder is not trusted, the server is away): without this the status bar
+      // said "Running: …" for good. The caller reports the reason; a background poll has nothing to report.
+      state.setStatus(quiet ? "" : `Not run: ${label}`);
+      throw e;
+    }
     this.emit("jobStarted", job);
     let stdoutBuffer = "";
     let stderrBuffer = "";
@@ -64,6 +73,7 @@ export class ConsolePlugin extends Plugin {
       job.status !== "running"
         ? { status: job.status, exitCode: job.exitCode, result: job.result }
         : await api.jobs.follow(job.id, (type, data) => {
+            if (type === "stdout" || type === "stderr") options?.onOutput?.(type, data);
             if (type === "stdout") {
               // --json output is one document; keep it for the structured block, don't spam lines.
               stdoutBuffer += data;

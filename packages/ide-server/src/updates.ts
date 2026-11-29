@@ -106,7 +106,7 @@ async function readServerPackageVersion(): Promise<string> {
   } catch {
     // ignore
   }
-  return "0.3.0";
+  return "0.4.0";
 }
 
 interface RemoteReleaseCache {
@@ -431,7 +431,9 @@ export async function checkUpdates(opts: {
     cli.version !== null &&
     compareSemver(targetVersion, HARDKAS_CLI_VERSION) > 0 &&
     compareSemver(targetVersion, cli.version) > 0;
-  const runtimeMissing = cli.version === null;
+  // In a folder the user has not trusted yet the CLI is not run: its version is unknown, not missing, and "install
+  // the CLI" would be said of a project that has it.
+  const runtimeMissing = cli.version === null && !cli.untrusted;
   const runtimeMismatch = cli.version !== null && cli.version !== cli.pinned;
 
   const reason: CliUpdateInfo["reason"] = projectBehind

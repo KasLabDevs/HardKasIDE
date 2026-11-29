@@ -330,10 +330,15 @@ contract ${className}(pubkey owner) {
   };
 }
 
+/**
+ * The configuration `hardkas init` writes (HardKAS 1.0.0's form: a plain object, no import). The IDE writes it into a
+ * folder that has none, often before `npm install` has run there, where an import of "@hardkas/sdk" would stop every
+ * command at "Cannot find package".
+ */
 export function buildDefaultHardkasConfig(): string {
-  return `import { defineHardkasConfig } from "@hardkas/sdk";
-
-export default defineHardkasConfig({
+  return `// HardKAS configuration. It imports nothing, so it loads before any dependency is installed.
+// For editor types, wrap the object with defineHardkasConfig from "@hardkas/sdk" once it is installed.
+export default {
   // HardKAS v${HARDKAS_CLI_VERSION} Configuration
   execution: {
     default: "simulator",
@@ -370,10 +375,10 @@ export default defineHardkasConfig({
       kind: "kaspa-node",
       network: "simnet",
       rpcUrl: "ws://127.0.0.1:18210",
-      description: "Local Docker kaspad on simnet — requires hardkas node start"
+      description: "Local Docker kaspad on simnet — requires hardkas localnet start --toccata"
     }
   }
-});
+};
 `;
 }
 
@@ -414,7 +419,10 @@ export async function ensureWorkspaceBase(
       pkg = {};
     }
   }
-  pkg.name = (pkg.name as string) || projectName.toLowerCase().replace(/[^a-z0-9._-]/g, "-");
+  const existingPkgName = typeof pkg.name === "string" ? pkg.name.trim() : "";
+  pkg.name = existingPkgName && existingPkgName !== "hardkas-project"
+    ? existingPkgName
+    : projectName.toLowerCase().replace(/[^a-z0-9._-]/g, "-");
   pkg.version = (pkg.version as string) || "0.1.0";
   pkg.private = true;
   pkg.type = (pkg.type as string) || "module";

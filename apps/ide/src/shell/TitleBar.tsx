@@ -21,12 +21,13 @@ import { useEngine } from "@/engine/context";
 import type { CompilerPlugin } from "@/plugins/compiler";
 import type { DebugPlugin } from "@/plugins/debug";
 import { useDebug } from "@/store/debug";
-import { useEnv } from "@/store/env";
+import { cliVersionLabel, useEnv } from "@/store/env";
 import type { EnvironmentPlugin } from "@/plugins/environment";
 import type { LineagePlugin } from "@/plugins/lineage";
 import { DEFAULT_ZOOM, MAX_ZOOM, MIN_ZOOM, envOf, useIde, type ExecutionTarget } from "@/store/ide";
 import { useSearch } from "@/store/search";
 import { useUpdates } from "@/store/updates";
+import { copyDiagnostics } from "@/utils/diagnostics";
 import {
   closeAllEditors,
   closeEditor,
@@ -41,6 +42,7 @@ import {
   newFile,
   openPalette,
   renameActiveFile,
+  showGettingStarted,
   revertActiveFile,
   saveAll,
   saveAs,
@@ -51,6 +53,7 @@ import { HardKasMark } from "./Logo";
 import { SEARCH_MAX_REM, computeSearchBarFrame } from "./titleBarLayout";
 import { UpdateButton } from "./UpdateButton";
 import { WindowControls, isDesktopApp } from "./WindowControls";
+import { SILVER_TOOLCHAIN } from "@/utils/silverInspector";
 
 type Entry =
   | { type: "item"; label: string; keys?: string; icon?: React.ReactNode; run: () => unknown; disabled?: boolean; checked?: boolean }
@@ -124,7 +127,14 @@ export function TitleBar({ onHome, mainRef }: Props) {
   }, [workspace?.root]);
 
   const switchWorkspaceTo = async (path: string) => {
-    const ws = await api.workspace.open(path);
+    let ws;
+    try {
+      ws = await api.workspace.open(path);
+    } catch (e) {
+      // A recent project that was moved or deleted: say so (the menu item used to do nothing).
+      useIde.getState().setStatus(`Could not open ${path}: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
     useIde.getState().setWorkspace(ws);
     await engine.call("fileManager", "refresh").catch(() => undefined);
     useIde.getState().setStatus(`Switched workspace to ${ws.name ?? path}`);
@@ -219,7 +229,6 @@ export function TitleBar({ onHome, mainRef }: Props) {
             disabled: !textFile
           }),
           item("Refresh", () => engine.call("fileManager", "refresh"), {
-            keys: "F5",
             icon: <RefreshCw size={12} />
           }),
           submenu("Convert Line Delimiters To", [
@@ -392,10 +401,15 @@ export function TitleBar({ onHome, mainRef }: Props) {
         entries: [
           item("Ask the Assistant", reveal("assistant", "Assistant")),
           item("Keyboard shortcuts and commands", openPalette),
+          item("Getting started guide", () => void showGettingStarted()),
           sep,
           item("Kaspa developer docs", external("https://docs.kaspa.org")),
           item("HardKas IDE on GitHub", external(REPO_URL)),
-          item("Report an issue", external(`${REPO_URL}/issues/new`)),
+          item("Report an issue (copies diagnostics)", () => {
+            // Copy first: the clipboard needs this click's user gesture, the new tab takes the focus.
+            void copyDiagnostics().finally(external(`${REPO_URL}/issues/new`));
+          }),
+          item("Copy diagnostics", () => void copyDiagnostics()),
           sep,
           item("Check for Updates…", () => {
             useUpdates.getState().openPopover();
@@ -462,8 +476,23 @@ export function TitleBar({ onHome, mainRef }: Props) {
         }
         return;
       }
+      // F2 renames the open file, except in the editor (Monaco's F2 renames the symbol) or a text field.
+      if (e.key === "F2" && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest?.(".monaco-editor, .xterm, input, textarea, [contenteditable='true']")) return;
+        if (!isTextFile(useIde.getState().activeFile)) return;
+        e.preventDefault();
+        void renameActiveFile(engine);
+        return;
+      }
       const mod = e.ctrlKey || e.metaKey;
       if (!mod) return;
+      // Ctrl+Alt+P -> File > Print… (the menu has always shown it).
+      if (e.altKey && !e.shiftKey && e.key.toLowerCase() === "p" && isTextFile(useIde.getState().activeFile)) {
+        e.preventDefault();
+        window.print();
+        return;
+      }
       // Eclipse Quick Search: Ctrl+Alt+Shift+L
       if (e.altKey && e.shiftKey && e.key.toLowerCase() === "l") {
         e.preventDefault();
@@ -881,9 +910,9 @@ function PropertiesDialog({ onClose }: { onClose: () => void }) {
               <span className="text-fg-muted">Active Target:</span>
               <span className="col-span-2 text-accent">{envOf(target).label}</span>
               <span className="text-fg-muted">HardKas CLI:</span>
-              <span className="col-span-2 text-fg">{cli?.version ?? "0.13.0-rc.1"}</span>
+              <span className="col-span-2 text-fg">{cli ? cliVersionLabel(cli) : "not found"}</span>
               <span className="text-fg-muted">SilverScript:</span>
-              <span className="col-span-2 text-fg">silverc v1.0.0 · pragma ^0.1.0 · TX v1</span>
+              <span className="col-span-2 text-fg">silverc v{SILVER_TOOLCHAIN.silvercVersion} · pragma {SILVER_TOOLCHAIN.supportedPragma} · TX v1</span>
             </div>
           </fieldset>
         </div>
@@ -913,7 +942,7 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
           <div>
             <div className="text-sm font-semibold text-fg">HardKas IDE</div>
             <div className="text-fg-muted">
-              Version {__APP_VERSION__} · HardKas CLI {cli?.version ?? "not found"}
+              Version {__APP_VERSION__} · HardKas CLI {cli ? cliVersionLabel(cli) : "not found"}
               {cli && cli.version !== cli.pinned ? ` (tested with ${cli.pinned})` : ""}
             </div>
           </div>

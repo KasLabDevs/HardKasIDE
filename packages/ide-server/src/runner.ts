@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { promises as fs } from "node:fs";
 import os from "node:os";
@@ -16,8 +16,12 @@ const IDE_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)),
  * text to stderr, so stdout is parsed as JSON at the end when possible.
  */
 
-/** The CLI version the IDE was built and tested against; the npx fallback pins it. */
-export const HARDKAS_CLI_VERSION = "0.13.0-rc.1";
+/**
+ * The CLI version the IDE was built and tested against. The npx fallback runs it, New project writes it into the
+ * project's package.json, and every "tested with" notice names it. CI and scripts/check-templates.mjs install silverc
+ * with the same version (test/cli-pin.test.ts keeps them equal).
+ */
+export const HARDKAS_CLI_VERSION = "1.0.0";
 
 export interface CliInfo {
   /** What `hardkas --version` printed, or null when it could not run. */
@@ -28,30 +32,36 @@ export interface CliInfo {
   source: "project" | "env" | "repo" | "npx";
   command: string;
   error: string | null;
+  /** True when the CLI was not run because the folder is not trusted yet (so `version` says nothing about it). */
+  untrusted?: boolean;
 }
 
 const cliInfoCache = new Map<string, Promise<CliInfo>>();
+const CLI_FAILURE_TTL_MS = 30_000;
 
 /**
  * Which hardkas the IDE actually runs for `cwd` (the open workspace, or the server's folder before one is
- * open) and its version. Cached per folder: resolving means spawning the CLI once.
+ * open) and its version. Cached per folder: resolving means spawning the CLI once. Only an answer from the CLI is
+ * kept for good: "not trusted yet" is never cached and "did not answer" expires, so trusting the folder or running
+ * `npm install` shows the CLI without restarting the server.
  */
-export function cliInfo(cwd: string, force = false): Promise<CliInfo> {
+export async function cliInfo(cwd: string, force = false): Promise<CliInfo> {
+  // `hardkas --version` loads the project's hardkas.config.ts, which is code: not in a folder the user has not trusted.
+  if (getRoot() && isInsideDir(cwd, getRoot()!) && !(await isTrusted(cwd))) {
+    const resolved = await resolveHardkas(cwd);
+    return { version: null, pinned: HARDKAS_CLI_VERSION, source: resolved.source ?? "project", command: resolved.command, error: "not run: this folder is not trusted yet", untrusted: true };
+  }
   const cached = cliInfoCache.get(cwd);
   if (cached && !force) return cached;
   const p = (async (): Promise<CliInfo> => {
     const resolved = await resolveHardkas(cwd);
-    // `hardkas --version` loads the project's hardkas.config.ts, which is code: not in a folder the user has not trusted.
-    if (getRoot() && isInsideDir(cwd, getRoot()!) && !(await isTrusted(cwd))) {
-      return { version: null, pinned: HARDKAS_CLI_VERSION, source: resolved.source ?? "project", command: resolved.command, error: "not run: this folder is not trusted yet" };
-    }
     const source: CliInfo["source"] =
       resolved.source ??
       (resolved.prefix.length > 0 ? "npx" : process.env.HARDKAS_BIN === resolved.command ? "env" : resolved.command.startsWith(cwd) ? "project" : "repo");
     return new Promise((resolve) => {
       let out = "";
       let err = "";
-      const child = spawn(resolved.command, [...resolved.prefix, "--version"], { cwd, shell: resolved.shell, env: { ...process.env, NO_COLOR: "1" }, windowsHide: true });
+      const child = spawn(...shellSpawnArgs(resolved.command, [...resolved.prefix, "--version"], resolved.shell), { cwd, shell: resolved.shell, env: { ...process.env, NO_COLOR: "1" }, windowsHide: true });
       const timer = setTimeout(() => child.kill(), 60_000); // npx may download the package the first time
       child.stdout.on("data", (c: Buffer) => (out += c.toString("utf8")));
       child.stderr.on("data", (c: Buffer) => (err += c.toString("utf8")));
@@ -67,6 +77,14 @@ export function cliInfo(cwd: string, force = false): Promise<CliInfo> {
     });
   })();
   cliInfoCache.set(cwd, p);
+  // A CLI that did not answer (not installed yet, npx without network) is asked again after a moment, not on every
+  // request: several views ask at once, and one npx attempt can take a minute.
+  void p.then((info) => {
+    if (info.version !== null) return;
+    setTimeout(() => {
+      if (cliInfoCache.get(cwd) === p) cliInfoCache.delete(cwd);
+    }, CLI_FAILURE_TTL_MS).unref();
+  });
   return p;
 }
 
@@ -95,6 +113,8 @@ export interface Job {
 
 const jobs = new Map<string, Job>();
 const emitters = new Map<string, EventEmitter>();
+/** The child process of every running job, so a long-lived one (`hardkas watch`) can be stopped on request. */
+const children = new Map<string, ChildProcess>();
 const MAX_JOBS = 200;
 
 interface Resolved {
@@ -148,6 +168,18 @@ const ALLOWED_COMMANDS = new Set(["hardkas", "npx", "npm"]);
  */
 const NPM_SUBCOMMANDS = new Set(["install", "i", "ci", "uninstall", "test", "t", "run", "run-script", "ls", "list", "outdated", "audit", "view", "info"]);
 const WIN_SHELL_UNSAFE = /[\0\r\n&|<>^%!]/;
+
+/**
+ * With `shell: true` on Windows, Node joins the command and its arguments with spaces and hands the line to
+ * `cmd /d /s /c` without quoting anything. A project under `C:\Users\Ana Maria\…` then runs
+ * `C:\Users\Ana` ("not recognized as an internal or external command"), and a file argument with a space splits
+ * in two. Quote the command and every argument that holds whitespace (and no quote of its own) on that path.
+ */
+export function shellSpawnArgs(command: string, args: string[], shell: boolean, platform: NodeJS.Platform = process.platform): [string, string[]] {
+  if (!shell || platform !== "win32") return [command, args];
+  const quote = (s: string) => (/\s/.test(s) && !s.includes('"') ? `"${s}"` : s);
+  return [quote(command), args.map(quote)];
+}
 
 export interface RunOptions {
   /** Arguments after `hardkas`, e.g. ["silver", "compile", "contract.sil", "--json"]. */
@@ -231,7 +263,7 @@ export async function startJob(options: RunOptions): Promise<Job> {
 
   let child;
   try {
-    child = spawn(command, args, {
+    child = spawn(...shellSpawnArgs(command, args, shell), {
       cwd,
       shell,
       env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1", HARDKAS_ROOT: cwd },
@@ -241,6 +273,7 @@ export async function startJob(options: RunOptions): Promise<Job> {
     finish(job, emitter, 1, String(error));
     return job;
   }
+  children.set(id, child);
 
   child.stdout.on("data", (chunk: Buffer) => {
     const text = chunk.toString("utf8");
@@ -263,15 +296,49 @@ export async function startJob(options: RunOptions): Promise<Job> {
   return job;
 }
 
+/**
+ * Stops a running job's process. Returns false when the job is unknown or already over. The exit is reported
+ * through the job's normal "close" path, so followers see `exit` and `done` like for any other end.
+ *
+ * On Windows `child.kill()` only reaches the process it spawned: with `shell: true` that is cmd.exe, and the
+ * CLI it started would keep running (and keep the node's wRPC subscription open), so the whole tree is ended
+ * with `taskkill /T`. Elsewhere SIGTERM first, SIGKILL if the process is still there after a few seconds.
+ */
+export function killJob(id: string): boolean {
+  const job = jobs.get(id);
+  const child = children.get(id);
+  if (!job || job.status !== "running" || !child || child.pid === undefined) return false;
+  job.events.push({ type: "stderr", data: "stopped by the IDE\n", at: new Date().toISOString() });
+  emitters.get(id)?.emit("event", job.events[job.events.length - 1]);
+  if (process.platform === "win32") {
+    try {
+      spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" }).on("error", () => child.kill());
+    } catch {
+      child.kill();
+    }
+  } else {
+    child.kill("SIGTERM");
+    const force = setTimeout(() => {
+      if (jobs.get(id)?.status === "running") child.kill("SIGKILL");
+    }, 3000);
+    child.once("close", () => clearTimeout(force));
+  }
+  return true;
+}
+
 function finish(job: Job, emitter: EventEmitter, code: number, errorText: string | null): void {
   if (job.status !== "running") return;
+  children.delete(job.id);
   job.exitCode = code;
   job.endedAt = new Date().toISOString();
   job.status = code === 0 ? "succeeded" : "failed";
   job.result = parseJsonLoose(job.stdout);
   if (errorText) {
     job.stderr += errorText;
-    job.events.push({ type: "error", data: errorText, at: job.endedAt });
+    const errorEvent: JobEvent = { type: "error", data: errorText, at: job.endedAt };
+    job.events.push(errorEvent);
+    // Live followers get it too (before, only late subscribers saw it in the replay): it says what failed.
+    emitter.emit("event", errorEvent);
   }
   const exitEvent: JobEvent = { type: "exit", data: String(code), at: job.endedAt };
   job.events.push(exitEvent);
@@ -376,6 +443,8 @@ export interface CreateProjectOptions {
   install?: boolean;
   frontend?: FrontendStackId;
   starterContract?: StarterContractSpec;
+  /** The user confirmed creating a missing parent folder (the wizard asks first; an agent never can). */
+  createParent?: boolean;
 }
 
 function runSubprocessToJob(
@@ -388,7 +457,7 @@ function runSubprocessToJob(
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(command, args, {
+      child = spawn(...shellSpawnArgs(command, args, shell), {
         cwd,
         shell,
         env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1", HARDKAS_ROOT: cwd },
@@ -421,11 +490,17 @@ export async function createProject(options: CreateProjectOptions): Promise<{ jo
     options.frontend && FRONTEND_STACKS.some((f) => f.id === options.frontend) ? options.frontend : "none";
   const shouldInstall = options.install !== false;
   const parent = path.resolve(options.parentDir);
-  // The wizard proposes ~/hardkas-projects/<name>: create that default folder on first use. Any other parent
-  // must exist, so a typo does not silently create folders elsewhere.
+  // The wizard proposes ~/hardkas-projects/<name>: create that default folder on first use. Any other missing
+  // parent is created only once the user confirmed it (createParent), so a typo never silently creates folders.
   if (!(await exists(parent))) {
-    if (path.resolve(parent) === path.join(os.homedir(), "hardkas-projects")) await fs.mkdir(parent, { recursive: true });
-    else throw new WorkspaceError(400, "NO_PARENT_FOLDER", `Parent folder does not exist: ${parent}`);
+    const isDefault = parent === path.join(os.homedir(), "hardkas-projects");
+    if (!isDefault && !options.createParent) {
+      throw new WorkspaceError(400, "NO_PARENT_FOLDER", `The folder ${parent} does not exist yet. Create it, or pick a folder that exists.`);
+    }
+    if (path.parse(parent).root === parent) throw new WorkspaceError(400, "NO_PARENT_FOLDER", `Refusing to create a drive root: ${parent}`);
+    await fs.mkdir(parent, { recursive: true });
+  } else if (!(await fs.stat(parent)).isDirectory()) {
+    throw new WorkspaceError(400, "NO_PARENT_FOLDER", `${parent} is a file, not a folder.`);
   }
   const dest = path.join(parent, options.name);
   if (await exists(dest)) throw new WorkspaceError(409, "ALREADY_EXISTS", `Destination already exists: ${dest}`);
@@ -478,7 +553,16 @@ export async function createProject(options: CreateProjectOptions): Promise<{ jo
         push
       );
       if (step1Code !== 0) {
-        finish(job, emitter, step1Code, `HardKas scaffold exited with code ${step1Code}`);
+        // The folder was made by this call a moment ago and holds at most a half-written scaffold: remove it, so
+        // retrying with the same name (after fixing the network, say) does not stop at "Destination already exists".
+        if (template.command === "init") await fs.rm(dest, { recursive: true, force: true }).catch(() => undefined);
+        const viaNpx = resolved.source === "npx";
+        finish(
+          job,
+          emitter,
+          step1Code,
+          `HardKas scaffold exited with code ${step1Code}${viaNpx ? ". This step downloads the HardKas CLI with npx: it needs internet access (and npm on the PATH) the first time" : ""}`
+        );
         return;
       }
       // The IDE made this folder from a HardKas template: it is trusted, so its CLI, scripts and tests may run.
@@ -511,6 +595,8 @@ export async function createProject(options: CreateProjectOptions): Promise<{ jo
         if (silvercCode !== 0) push("stderr", `  ! silverc was not installed (exit ${silvercCode}); install it later from the compiler panel.\n`);
       } else {
         push("stdout", `\n[step 3/4] Skipping root npm install (unchecked).\n`);
+        // Said here so the first failed Compile is not a surprise: the compiler comes with the install step.
+        push("stdout", `  • The SilverScript compiler (silverc) was not installed either: install it from Getting started or the compiler panel before compiling.\n`);
       }
 
       // Step 4: Install frontend dependencies in dapp/ if applicable
@@ -556,6 +642,9 @@ export interface SilverCheckResult {
   raw?: unknown;
 }
 
+/** Where a contract's constructor values may live, next to `<name>.sil`, in the order they are tried. */
+export const SILVER_ARGS_SUFFIXES = [".constructor-args.json", ".ctor.json"] as const;
+
 function stripSilComments(src: string): string {
   return src.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, "");
 }
@@ -569,16 +658,19 @@ function dummyValueForSilType(silType: string): { kind: string; value: unknown }
   if (t === "pubkey" || t === "bytes32") {
     return { kind: "bytes", value: Array.from({ length: 32 }, (_, i) => (i === 0 ? 2 : 17)) };
   }
-  const fixedBytes = /^bytes(\d+)$/.exec(t);
+  // SilverScript spells fixed byte strings `byte[32]` (older code `bytes32`); `byte[]` and `bytes` have no fixed length.
+  const fixedBytes = /^bytes(\d+)$/.exec(t) ?? /^byte\s*\[\s*(\d+)\s*\]$/.exec(t);
   if (fixedBytes) {
-    const len = Math.max(1, Math.min(64, Number(fixedBytes[1]) || 32));
+    const len = Math.max(1, Math.min(520, Number(fixedBytes[1]) || 32));
     return { kind: "bytes", value: Array.from({ length: len }, () => 17) };
   }
-  if (t === "bytes") return { kind: "bytes", value: Array.from({ length: 32 }, () => 17) };
+  if (t === "bytes" || /^byte\s*\[\s*\]$/.test(t)) return { kind: "bytes", value: Array.from({ length: 32 }, () => 17) };
+  if (t === "sig" || t === "datasig") return { kind: "bytes", value: Array.from({ length: 64 }, () => 17) };
   return { kind: "int", value: 1 };
 }
 
-function synthesizeDummyConstructorArgs(source: string): string | null {
+/** Typed placeholder values for every constructor parameter, so a parameterised contract can be checked without args. */
+export function synthesizeDummyConstructorArgs(source: string): string | null {
   const clean = stripSilComments(source);
   const match = /\bcontract\s+[A-Za-z_]\w*\s*\(([^)]*)\)\s*\{/.exec(clean);
   if (!match) return null;
@@ -620,12 +712,13 @@ export async function checkSilverSource(options: SilverCheckOptions): Promise<Si
     await fs.writeFile(tmpSil, sourceText, "utf8");
 
     let argsText = options.constructorArgs?.trim() || "";
-    if (!argsText) {
-      const siblingArgs = `${resolvedTarget.replace(/\.sil$/i, "")}.constructor-args.json`;
+    // The project's own constructor values first: `<name>.constructor-args.json` (HardKas fixtures) or `<name>.ctor.json`.
+    for (const suffix of SILVER_ARGS_SUFFIXES) {
+      if (argsText) break;
       try {
-        argsText = (await fs.readFile(siblingArgs, "utf8")).trim();
+        argsText = (await fs.readFile(`${resolvedTarget.replace(/\.sil$/i, "")}${suffix}`, "utf8")).trim();
       } catch {
-        // No sibling constructor-args.json; synthesize dummy typed values so parameterized contracts compile.
+        // not there: try the next name, then synthesize dummy typed values so parameterized contracts compile.
       }
     }
     if (!argsText) {
@@ -644,7 +737,7 @@ export async function checkSilverSource(options: SilverCheckOptions): Promise<Si
       let stdout = "";
       let stderr = "";
       let settled = false;
-      const child = spawn(resolved.command, cliArgs, {
+      const child = spawn(...shellSpawnArgs(resolved.command, cliArgs, resolved.shell), {
         cwd,
         shell: resolved.shell,
         env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1", HARDKAS_ROOT: cwd },

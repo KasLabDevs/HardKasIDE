@@ -22,10 +22,12 @@ export function UpdateButton() {
   const [copied, setCopied] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
 
-  // Non-blocking background check when workbench mounts or switches workspace.
+  // Non-blocking background check when the workbench mounts, switches workspace, or the folder is trusted: only
+  // then is the project's CLI run, so the report made before says nothing about its version.
+  const trusted = useIde((s) => s.workspace?.trusted);
   useEffect(() => {
     void check(false);
-  }, [workspaceRoot, check]);
+  }, [workspaceRoot, trusted, check]);
 
   useEffect(() => {
     if (!popoverOpen) return;

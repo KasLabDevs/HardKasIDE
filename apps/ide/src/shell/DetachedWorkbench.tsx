@@ -1,5 +1,5 @@
 import { CornerDownLeft, GitBranch, Save } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { FileIcon } from "@/components/FileIcon";
 import { Editor } from "@/editor/Editor";
 import { useEngine, useEngineVersion } from "@/engine/context";
@@ -8,7 +8,7 @@ import { HardKasMark } from "./Logo";
 import { StatusBar } from "./StatusBar";
 import { WindowControls, isDesktopApp } from "./WindowControls";
 import { useIde, VIEW_PREFIX } from "@/store/ide";
-import { postDetachMessage, type DetachTarget } from "@/utils/detach";
+import { closeDetachedWindow, postDetachMessage, type DetachTarget } from "@/utils/detach";
 
 interface Props {
   target: DetachTarget;
@@ -42,7 +42,21 @@ export function DetachedWorkbench({ target }: Props) {
     return () => off();
   }, [engine]);
 
+  // The agent is never lost: closing its window with the native close button docks it back too, like Dock back.
+  const agentWindow = target.kind === "view" && target.pluginName === "assistant";
+  const dockedBack = useRef(false);
+  useEffect(() => {
+    if (!agentWindow || target.kind !== "view") return;
+    const onHide = () => {
+      if (!dockedBack.current) postDetachMessage({ type: "reattach-view", pluginName: target.pluginName, title: target.title });
+    };
+    window.addEventListener("pagehide", onHide);
+    return () => window.removeEventListener("pagehide", onHide);
+  }, [agentWindow, target]);
+
+
   const dockBack = () => {
+    dockedBack.current = true;
     if (target.kind === "view") {
       postDetachMessage({ type: "reattach-view", pluginName: target.pluginName, title: target.title });
     } else {
@@ -57,13 +71,14 @@ export function DetachedWorkbench({ target }: Props) {
     }
     // Clear local buffer before closing so the main window owns the tab cleanly without firing beforeunload warnings.
     useIde.setState({ openFiles: [], activeFile: null });
-    window.close();
+    void closeDetachedWindow();
   };
 
   return (
     <div className="h-full flex flex-col bg-bg">
-      <header
-        data-tauri-drag-region={isDesktopApp() ? true : undefined}
+      {/* The agent draws its own bar as the window's title bar (one bar, not two). */}
+      {!agentWindow && <header
+        data-tauri-drag-region
         className="titlebar h-8 shrink-0 flex items-center gap-2 pl-2.5 pr-2 border-b border-border bg-bg-panel select-none"
       >
         <HardKasMark size={20} />
@@ -91,7 +106,8 @@ export function DetachedWorkbench({ target }: Props) {
           </span>
         )}
 
-        <div className="ml-auto flex items-center gap-1.5 shrink-0">
+        <span data-tauri-drag-region className="flex-1 h-full" />
+        <div className="flex items-center gap-1.5 shrink-0">
           {!isView && dirty && (
             <button
               type="button"
@@ -112,8 +128,10 @@ export function DetachedWorkbench({ target }: Props) {
           </button>
         </div>
 
+        {/* In the desktop app a detached view is frameless like the IDE window: same title bar, same controls
+            (capability "detached"). A browser popup keeps the browser's own. */}
         {isDesktopApp() && <WindowControls />}
-      </header>
+      </header>}
 
       <div className="flex-1 min-h-0 relative">
         <div className="absolute inset-0" style={{ display: View ? "none" : "block" }}>
@@ -130,7 +148,8 @@ export function DetachedWorkbench({ target }: Props) {
         )}
       </div>
 
-      <StatusBar />
+      {/* A detached file keeps its status bar (problems, cursor); a view such as the agent needs none. */}
+      {!isView && <StatusBar />}
     </div>
   );
 }

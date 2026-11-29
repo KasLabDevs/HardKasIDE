@@ -46,7 +46,8 @@ export interface NodeOpStep {
  * Deploy & Run views show a loading state instead of stale balances and enabled buttons.
  */
 export interface NodeOp {
-  kind: "start" | "stop" | "restart" | "reset";
+  /** "connect": the node already runs (another project started it) and this project's dev accounts are created. */
+  kind: "start" | "stop" | "restart" | "reset" | "connect";
   title: string;
   steps: NodeOpStep[];
   state: "running" | "done" | "error";
@@ -71,11 +72,18 @@ export interface CliStatus {
   source: "project" | "env" | "repo" | "npx";
   command: string;
   error: string | null;
+  /** The CLI was not run because the folder is not trusted yet: `version` says nothing about it. */
+  untrusted?: boolean;
 }
 
 /** True when the CLI runs but is not the version the IDE was tested with. */
 export function cliMismatch(cli: CliStatus | null): boolean {
   return cli !== null && cli.version !== null && cli.version !== cli.pinned;
+}
+
+/** The CLI's version as the bars show it. A CLI not run yet (untrusted folder) is not a missing CLI. */
+export function cliVersionLabel(cli: Pick<CliStatus, "version" | "untrusted">): string {
+  return cli.version ?? (cli.untrusted ? "not checked" : "not found");
 }
 
 interface EnvState {
@@ -87,6 +95,9 @@ interface EnvState {
   /** A miner start/stop/burst in flight. */
   minerBusy: "start" | "stop" | "burst" | null;
   setMinerBusy(b: EnvState["minerBusy"]): void;
+  /** Mine a burst by itself whenever something is sent to the local node and waits for a block. On by default. */
+  autoMine: boolean;
+  setAutoMine(on: boolean): void;
   nodeBusy: string | null;
   nodeOp: NodeOp | null;
   setNodeOp(op: NodeOp | null): void;
@@ -94,6 +105,13 @@ interface EnvState {
   patchNodeOp(stepIndex: number | null, step?: Partial<NodeOpStep>, op?: Partial<NodeOp>): void;
   accounts: AccountInfo[];
   accountsBusy: boolean;
+  /**
+   * The dev accounts (alice…erin) are listed on the local node but this project holds no key for them: HardKas writes
+   * their keystores on `localnet start`, which never ran in a project opened while another one's node was running.
+   * Their balances show (the addresses are the same on every localnet) and nothing can be signed.
+   */
+  devKeysMissing: boolean;
+  setDevKeysMissing(missing: boolean): void;
   lastRefresh: string | null;
   error: string | null;
   setNode(node: NodeStatus | null): void;
@@ -105,6 +123,16 @@ interface EnvState {
   touch(): void;
 }
 
+const AUTO_MINE_KEY = "hardkas-ide.auto-mine";
+
+function loadAutoMine(): boolean {
+  try {
+    return localStorage.getItem(AUTO_MINE_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
 export const useEnv = create<EnvState>((set) => ({
   node: null,
   docker: null,
@@ -113,9 +141,20 @@ export const useEnv = create<EnvState>((set) => ({
   setCli: (cli) => set({ cli }),
   minerBusy: null,
   setMinerBusy: (minerBusy) => set({ minerBusy }),
+  autoMine: loadAutoMine(),
+  setAutoMine: (autoMine) => {
+    try {
+      localStorage.setItem(AUTO_MINE_KEY, autoMine ? "1" : "0");
+    } catch {
+      // not remembered: fine
+    }
+    set({ autoMine });
+  },
   nodeBusy: null,
   accounts: [],
   accountsBusy: false,
+  devKeysMissing: false,
+  setDevKeysMissing: (devKeysMissing) => set((s) => (s.devKeysMissing === devKeysMissing ? s : { devKeysMissing })),
   lastRefresh: null,
   error: null,
   setNode: (node) => set({ node }),

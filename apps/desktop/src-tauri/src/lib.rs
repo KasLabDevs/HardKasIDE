@@ -13,7 +13,7 @@ use std::{
 
 use tauri::{
     webview::{NewWindowFeatures, NewWindowResponse},
-    AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder,
+    AppHandle, Emitter, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder,
 };
 
 /// The IDE server (HTTP + WebSocket API and the built UI) listens here; see packages/ide-server.
@@ -150,13 +150,29 @@ fn stop_server(app: &AppHandle) {
     let _ = child.wait();
 }
 
-/// What may load inside the IDE window: the IDE itself and its plugin pages (served on loopback names), the dev UI
-/// and the splash page. Every other web link opens in the system browser instead: the window has no tabs, so a
-/// `target="_blank"` link (Download installer, Release notes, docs) did nothing, and a plain link would replace the IDE.
+/// The Vite dev UI (`tauri dev` only). In an installed app 5173 is just as likely the user's own dApp dev server.
+const DEV_UI_PORT: u16 = 5173;
+
+/// What may load inside the IDE window: the IDE itself and its plugin pages (served by the IDE server on loopback),
+/// the dev UI in development, and the splash page. Every other web link opens in the system browser instead: the
+/// window has no tabs, so a `target="_blank"` link (Download installer, Release notes, docs) did nothing, and a plain
+/// link would replace the IDE. That includes other localhost ports: a project's dApp dev server (`:5173`, `:3000`)
+/// needs a real browser, with an address bar, devtools and the KasWare wallet extension.
 fn stays_in_app(url: &Url) -> bool {
+    stays_in_app_with(url, cfg!(debug_assertions))
+}
+
+fn stays_in_app_with(url: &Url, dev: bool) -> bool {
     match url.scheme() {
         "tauri" | "about" | "data" | "blob" => true,
-        "http" | "https" => matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]" | "tauri.localhost")),
+        "http" | "https" => match url.host_str() {
+            Some("tauri.localhost") => true,
+            Some("127.0.0.1" | "localhost" | "[::1]") => {
+                let port = url.port_or_known_default();
+                port == Some(PORT) || (dev && port == Some(DEV_UI_PORT))
+            }
+            _ => false,
+        },
         _ => false,
     }
 }
@@ -221,6 +237,8 @@ fn new_window(app: &AppHandle, url: Url, features: NewWindowFeatures) -> NewWind
     // The runtime navigates the new webview to `url` itself; it starts blank.
     let built = WebviewWindowBuilder::new(app, &label, WebviewUrl::External("about:blank".parse().expect("about:blank")))
         .window_features(features)
+        // Frameless like the IDE window: the page draws the same dark title bar and window controls.
+        .decorations(false)
         .title("HardKas IDE")
         .on_document_title_changed(|window, title| {
             let _ = window.set_title(&title);
@@ -229,9 +247,97 @@ fn new_window(app: &AppHandle, url: Url, features: NewWindowFeatures) -> NewWind
         .on_new_window(move |url, features| new_window(&opener, url, features))
         .build();
     match built {
-        Ok(window) => NewWindowResponse::Create { window },
+        Ok(window) => {
+            if is_agent_window(&url) {
+                split_with_agent(app, &window);
+            }
+            NewWindowResponse::Create { window }
+        }
         Err(_) => NewWindowResponse::Deny,
     }
+}
+
+/// The Assistant (the agent) popped out of the IDE into its own window.
+fn is_agent_window(url: &Url) -> bool {
+    url.query_pairs().any(|(k, v)| k == "detachView" && v == "assistant")
+}
+
+/// A window's visible rectangle, in physical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rect {
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+}
+
+/// Splits a screen's work area in two: the IDE's half (left) and the agent's (right).
+fn halves(area: Rect) -> (Rect, Rect) {
+    let half = area.w / 2;
+    let left = Rect { w: half, ..area };
+    let right = Rect { x: area.x + half as i32, w: area.w - half, ..area };
+    (left, right)
+}
+
+/// Where to put a window (its outer position) and what inner size to give it so that what is seen covers `visible`.
+/// `set_size` takes the inner size. On Windows 10/11 the frame is the same on the left, right and bottom: a 1 px visible
+/// line plus an invisible resize border; the title bar is the rest of the height difference. No frame: no difference.
+fn framed(visible: Rect, outer: (u32, u32), inner: (u32, u32)) -> Rect {
+    let side = outer.0.saturating_sub(inner.0) / 2;
+    let line = u32::from(cfg!(windows) && side > 0);
+    let invisible = side - line;
+    let top = outer.1.saturating_sub(inner.1).saturating_sub(invisible);
+    Rect { x: visible.x - invisible as i32, y: visible.y, w: visible.w.saturating_sub(2 * line), h: visible.h.saturating_sub(top) }
+}
+
+fn place(window: &tauri::WebviewWindow, visible: Rect) {
+    let (Ok(outer), Ok(inner)) = (window.outer_size(), window.inner_size()) else { return };
+    let r = framed(visible, (outer.width, outer.height), (inner.width, inner.height));
+    let _ = window.set_position(tauri::PhysicalPosition::new(r.x, r.y));
+    let _ = window.set_size(tauri::PhysicalSize::new(r.w, r.h));
+}
+
+/// Where the IDE window was before the agent took half of the screen.
+#[derive(Clone, Copy)]
+enum Placement {
+    Maximized,
+    At(tauri::PhysicalPosition<i32>, tauri::PhysicalSize<u32>),
+}
+
+/// The agent in its own window takes the right half of the screen the IDE is on and the IDE the left half, the split it
+/// had docked. When the agent's window closes (Dock back, or its own close button) the IDE gets its place back.
+fn split_with_agent(app: &AppHandle, agent: &tauri::WebviewWindow) {
+    let Some(main) = app.get_webview_window("main") else { return };
+    let Ok(Some(monitor)) = main.current_monitor() else { return };
+    let before = if main.is_maximized().unwrap_or(false) {
+        Placement::Maximized
+    } else {
+        // set_position takes the outer position and set_size the inner size.
+        match (main.outer_position(), main.inner_size()) {
+            (Ok(p), Ok(s)) => Placement::At(p, s),
+            _ => return,
+        }
+    };
+    let area = monitor.work_area();
+    let (left, right) = halves(Rect { x: area.position.x, y: area.position.y, w: area.size.width, h: area.size.height });
+    let _ = main.unmaximize();
+    place(&main, left);
+    place(agent, right);
+    agent.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            // The IDE shows the agent in its half again (Dock back already did; its own close button did not).
+            let _ = main.emit_to("main", "agent-window-closed", ());
+            match before {
+                Placement::Maximized => {
+                    let _ = main.maximize();
+                }
+                Placement::At(p, s) => {
+                    let _ = main.set_position(p);
+                    let _ = main.set_size(s);
+                }
+            }
+        }
+    });
 }
 
 fn show_error(app: &AppHandle, message: &str) {
@@ -323,7 +429,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{identify, opens_in_browser, port_taken_message, stays_in_app};
+    use super::{framed, halves, identify, is_agent_window, opens_in_browser, port_taken_message, stays_in_app, stays_in_app_with, Rect};
     use tauri::Url;
 
     fn u(s: &str) -> Url {
@@ -373,7 +479,6 @@ mod tests {
         for s in [
             "http://127.0.0.1:7421/",
             "http://127.0.0.1:7421/?detachView=covenant",
-            "http://localhost:5173/",
             "http://localhost:7421/plugins/x/index.html",
             "http://[::1]:7421/",
             "tauri://localhost/index.html",
@@ -382,6 +487,43 @@ mod tests {
         ] {
             assert!(stays_in_app(&u(s)), "{s}");
         }
+        // Vite's dev server is the IDE only in development (`tauri dev`).
+        assert!(stays_in_app_with(&u("http://localhost:5173/"), true));
+    }
+
+    #[test]
+    fn the_agent_window_and_the_ide_split_the_screen_in_halves() {
+        let agent = Url::parse("http://127.0.0.1:7421/?detachTab=t1&detachView=assistant&detachTitle=Assistant").unwrap();
+        let lineage = Url::parse("http://127.0.0.1:7421/?detachView=lineage").unwrap();
+        assert!(is_agent_window(&agent));
+        assert!(!is_agent_window(&lineage));
+
+        // A second monitor to the right, with a taskbar of 48 px; an odd width leaves the extra pixel to the agent.
+        let (ide, agent) = halves(Rect { x: 1920, y: 0, w: 2561, h: 1392 });
+        assert_eq!(ide, Rect { x: 1920, y: 0, w: 1280, h: 1392 });
+        assert_eq!(agent, Rect { x: 3200, y: 0, w: 1281, h: 1392 });
+
+        // Windows 11, as measured: 8 px each side (1 visible + 7 invisible), 39 px more height (32 on top, 8 at the bottom).
+        // The visible window must end up exactly at `agent`: outer x 7 px to the left, visible = inner + 2 wide,
+        // and visible height = inner + 39 - 7.
+        let r = framed(agent, (1297, 1400), (1281, 1361));
+        if cfg!(windows) {
+            assert_eq!(r, Rect { x: 3193, y: 0, w: 1279, h: 1392 - 32 });
+        }
+        // The undecorated IDE window: no frame to make up for.
+        assert_eq!(framed(ide, (800, 600), (800, 600)), ide);
+    }
+
+    #[test]
+    fn a_dapp_dev_server_on_another_localhost_port_opens_in_the_browser() {
+        // An installed app keeps only the IDE itself (port 7421): the project's dApp needs a real browser and wallet.
+        for s in ["http://localhost:5173/", "http://127.0.0.1:3000/", "http://localhost:8080/app", "http://localhost/"] {
+            assert!(!stays_in_app_with(&u(s), false), "{s}");
+            assert!(opens_in_browser(&u(s)), "{s}");
+        }
+        assert!(stays_in_app_with(&u("http://127.0.0.1:7421/?detachView=covenant"), false));
+        // `tauri dev` loads the Vite dev UI on 5173.
+        assert!(stays_in_app_with(&u("http://localhost:5173/"), true));
     }
 
     #[test]

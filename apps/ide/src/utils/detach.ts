@@ -1,3 +1,4 @@
+import { getTabId } from "@/api/client";
 import { VIEW_PREFIX, type OpenFile } from "@/store/ide";
 
 const DETACH_CHANNEL = "hardkas-ide.detach";
@@ -10,7 +11,12 @@ export type DetachTarget =
 export type DetachMessage =
   | { type: "reattach-file"; path: string; content: string; savedContent: string; language: string }
   | { type: "reattach-view"; pluginName: string; title: string }
-  | { type: "file-saved"; path: string; content: string };
+  | { type: "file-saved"; path: string; content: string }
+  /** The IDE window opened another project (or none): detached windows of that tab follow it. */
+  | { type: "workspace-changed"; tabId: string; root: string | null }
+  /** The agent's own window is open: the IDE window does not show it docked too. `ping` asks it to say so. */
+  | { type: "agent-window-open"; tabId: string }
+  | { type: "agent-window-ping"; tabId: string };
 
 interface DetachedFileSnapshot {
   content: string;
@@ -69,6 +75,8 @@ export function openDetachedWindow(file: OpenFile): boolean {
   const url = new URL(window.location.href);
   url.search = "";
   url.hash = "";
+  const parentTabId = getTabId();
+  if (parentTabId) url.searchParams.set("detachTab", parentTabId);
   if (file.kind === "view") {
     const pluginName = file.path.slice(VIEW_PREFIX.length);
     url.searchParams.set("detachView", pluginName);
@@ -77,12 +85,36 @@ export function openDetachedWindow(file: OpenFile): boolean {
     stashDetachedFile(file);
     url.searchParams.set("detachFile", file.path);
   }
+  const agent = file.kind === "view" && file.path === `${VIEW_PREFIX}assistant`;
   const win = window.open(
     url.toString(),
     `hardkas-detach-${Date.now()}`,
-    "popup=yes,width=1100,height=740,resizable=yes,scrollbars=yes"
+    `popup=yes,${agent ? rightHalfOfScreen() : "width=1100,height=740"},resizable=yes,scrollbars=yes`
   );
   return Boolean(win);
+}
+
+/** The agent's window takes the right half of the screen (the desktop app also moves the IDE to the left half). */
+export function rightHalfOfScreen(s: Pick<Screen, "availWidth" | "availHeight"> & { availLeft?: number; availTop?: number } = window.screen): string {
+  const half = Math.floor(s.availWidth / 2);
+  return `left=${(s.availLeft ?? 0) + half},top=${s.availTop ?? 0},width=${s.availWidth - half},height=${s.availHeight}`;
+}
+
+/**
+ * Closes this detached window. In the desktop app a page's window.close() only closes the webview and leaves an empty
+ * native window: close the window itself (capability "detached"); a browser popup just closes.
+ */
+export async function closeDetachedWindow(): Promise<void> {
+  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+    try {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      await getCurrentWindow().close();
+      return;
+    } catch {
+      // an older app without the capability: fall back to the page's own close
+    }
+  }
+  window.close();
 }
 
 export function postDetachMessage(message: DetachMessage): void {

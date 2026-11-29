@@ -107,10 +107,19 @@ export const VIEW_PREFIX = "view:";
 
 /** Where a side-panel plugin is docked (Eclipse-style movable views). */
 export type Dock = "left" | "leftBottom" | "right" | "main";
-const DOCKS_KEY = "hardkas-ide.docks";
+const DOCKS_KEY = "hardkas-ide.docks.v2";
 const HIDDEN_PANELS_KEY = "hardkas-ide.hidden-panels";
-/** Out-of-the-box placement: the Assistant chat lives on the right, like an editor's side panels. */
-const DEFAULT_DOCKS: Record<string, Dock> = { assistant: "right" };
+/**
+ * Out-of-the-box placement: Deploy & Run opens as a wide tab in the editor area, and the Assistant (the agent) is a
+ * side column on the right. Popped out into its own window it takes the right half of the screen and the IDE the left.
+ * The user can dock it anywhere else (left, a center tab, its own window) and that choice is remembered.
+ */
+const DEFAULT_DOCKS: Record<string, Dock> = { deployRun: "main", assistant: "right" };
+
+/** With the agent in the right column, the Outline starts closed so that column is the agent's alone (one click opens it). */
+export function defaultOutlineOpen(docks: Record<string, Dock>): boolean {
+  return docks.assistant !== "right";
+}
 
 function loadDocks(): Record<string, Dock> {
   try {
@@ -120,18 +129,26 @@ function loadDocks(): Record<string, Dock> {
   }
 }
 
+const DEFAULT_HIDDEN_PANELS: Record<string, boolean> = {};
+
 function loadHiddenPanels(): Record<string, boolean> {
   try {
-    const parsed = JSON.parse(localStorage.getItem(HIDDEN_PANELS_KEY) ?? "{}") as Record<string, boolean>;
-    return parsed && typeof parsed === "object" ? parsed : {};
+    const raw = localStorage.getItem(HIDDEN_PANELS_KEY);
+    if (raw === null) return { ...DEFAULT_HIDDEN_PANELS };
+    const parsed = JSON.parse(raw) as Record<string, boolean>;
+    return parsed && typeof parsed === "object" ? parsed : { ...DEFAULT_HIDDEN_PANELS };
   } catch {
-    return {};
+    return { ...DEFAULT_HIDDEN_PANELS };
   }
 }
 
+/** Panels hidden only while they are open in a window of their own (the agent popped out): not remembered. */
+const inOwnWindow = new Set<string>();
+
 function saveHiddenPanels(hidden: Record<string, boolean>): void {
   try {
-    localStorage.setItem(HIDDEN_PANELS_KEY, JSON.stringify(hidden));
+    const kept = Object.fromEntries(Object.entries(hidden).filter(([name]) => !inOwnWindow.has(name)));
+    localStorage.setItem(HIDDEN_PANELS_KEY, JSON.stringify(kept));
   } catch {
     // ignore
   }
@@ -174,11 +191,14 @@ interface IdeState {
   setDock(pluginName: string, dock: Dock): void;
   /** Panels docked in secondary slots (right / leftBottom) that the user explicitly hid. */
   hiddenPanels: Record<string, boolean>;
-  setPanelHidden(pluginName: string, hidden: boolean): void;
+  /** `inItsOwnWindow`: hidden because it is open in a window of its own, which a restart does not remember. */
+  setPanelHidden(pluginName: string, hidden: boolean, inItsOwnWindow?: boolean): void;
   togglePanelHidden(pluginName: string): void;
 
   setWorkspace(ws: WorkspaceInfo | null): void;
   setTree(tree: TreeNode[]): void;
+  /** False from opening a project until its file tree first arrives: the Explorer says "Loading", not "Empty". */
+  treeLoaded: boolean;
   upsertOpenFile(file: OpenFile): void;
   updateContent(path: string, content: string): void;
   markSaved(path: string): void;
@@ -188,7 +208,7 @@ interface IdeState {
   /** Opens (or focuses) a main-panel plugin view as a tab. */
   openView(pluginName: string, title: string): void;
   setActiveSidePlugin(name: string): void;
-  /** Puts every panel back where it starts (Assistant on the right, the rest on the left) and shows outline and console. */
+  /** Puts every panel back where it starts (the Assistant in the right column, the rest on the left) and shows the console. */
   resetLayout(): void;
   /** Shows a plugin wherever it is docked (left column, stacked, right column or editor tab). */
   revealPlugin(name: string, title?: string): void;
@@ -254,6 +274,7 @@ export const useIde = create<IdeState>((set, get) => ({
   clearTerminalRequest: () => set({ pendingTerminal: false }),
   workspace: null,
   tree: [],
+  treeLoaded: false,
   openFiles: [],
   activeFile: null,
   recentFiles: [],
@@ -261,12 +282,14 @@ export const useIde = create<IdeState>((set, get) => ({
   target: loadTarget(),
   journal: [],
   terminalOpen: true,
-  outlineOpen: true,
+  outlineOpen: defaultOutlineOpen(loadDocks()),
   statusMessage: "",
   docks: loadDocks(),
   hiddenPanels: loadHiddenPanels(),
-  setPanelHidden: (pluginName, hidden) =>
+  setPanelHidden: (pluginName, hidden, inItsOwnWindow = false) =>
     set((s) => {
+      if (hidden && inItsOwnWindow) inOwnWindow.add(pluginName);
+      else inOwnWindow.delete(pluginName);
       const hiddenPanels = { ...s.hiddenPanels };
       if (hidden) hiddenPanels[pluginName] = true;
       else delete hiddenPanels[pluginName];
@@ -317,18 +340,22 @@ export const useIde = create<IdeState>((set, get) => ({
       openFiles: s.openFiles.filter((f) => f.kind !== "view"),
       activeFile: s.activeFile?.startsWith(VIEW_PREFIX) ? (s.openFiles.find((f) => f.kind !== "view")?.path ?? null) : s.activeFile,
       activeSidePlugin: "files",
-      outlineOpen: true,
+      outlineOpen: defaultOutlineOpen(DEFAULT_DOCKS),
       terminalOpen: true,
       sidebarOpen: true
     }));
   },
 
   setWorkspace: (workspace) =>
-    set((s) => ({
-      workspace,
-      recentFiles: s.workspace?.root && workspace?.root && s.workspace.root === workspace.root ? s.recentFiles : []
-    })),
-  setTree: (tree) => set({ tree }),
+    set((s) => {
+      const same = !!s.workspace?.root && !!workspace?.root && s.workspace.root === workspace.root;
+      return {
+        workspace,
+        recentFiles: same ? s.recentFiles : [],
+        treeLoaded: same ? s.treeLoaded : false
+      };
+    }),
+  setTree: (tree) => set({ tree, treeLoaded: true }),
   upsertOpenFile: (file) =>
     set((s) => {
       const exists = s.openFiles.some((f) => f.path === file.path);
@@ -408,15 +435,31 @@ export function languageForPath(path: string): string {
       return "silverscript";
     case "ts":
     case "mts":
-      return "typescript";
+    case "cts":
     case "tsx":
       return "typescript";
     case "js":
     case "mjs":
     case "cjs":
+    case "jsx":
       return "javascript";
+    case "html":
+    case "htm":
+    case "svg":
+    case "vue":
+    case "svelte":
+      return "html";
+    case "css":
+      return "css";
+    case "scss":
+      return "scss";
+    case "less":
+      return "less";
     case "json":
+    case "jsonc":
       return "json";
+    case "sql":
+      return "sql";
     case "md":
       return "markdown";
     case "yaml":

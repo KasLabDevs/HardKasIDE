@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "detached",
+  "description": "Detached views (windows popup-1, popup-2… built by lib.rs new_window for the IDE served by the bundled server). They are frameless like the IDE window, so they get the same window controls: move (title bar), minimise, maximise/restore and close (Dock back closes too; a page's own window.close() only closed the webview and left an empty native window behind).",
+  "windows": ["popup-*"],
+  "remote": {
+    "urls": ["http://127.0.0.1:7421/*"]
+  },
+  "permissions": [
+    "core:default",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-maximize",
+    "core:window:allow-unmaximize",
+    "core:window:allow-is-maximized",
+    "core:window:allow-close",
+    "core:window:allow-start-dragging"
+  ]
+}

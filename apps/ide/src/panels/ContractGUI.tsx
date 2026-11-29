@@ -82,6 +82,21 @@ export function ContractGUI({ includeCovenants = true }: { includeCovenants?: bo
     return useSilver.getState().compiled?.recordPath ?? compiled.recordPath;
   };
 
+  // Deploy/Genesis first recompile with the constructor arguments, before silver.busy is set: without this a
+  // double-click started two compiles and two deploys.
+  const [preparing, setPreparing] = useState<"deploy" | "genesis" | null>(null);
+  const once = async (kind: "deploy" | "genesis", fn: () => Promise<void>) => {
+    if (preparing) return;
+    setPreparing(kind);
+    try {
+      await fn();
+    } catch (e) {
+      useSilver.getState().setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPreparing(null);
+    }
+  };
+
   const handleDeploy = async (c: SilContractAbi) => {
     const recordToDeploy = await compileWithConstructorArgs(c);
     await silver.deploy({
@@ -121,7 +136,7 @@ export function ContractGUI({ includeCovenants = true }: { includeCovenants?: bo
       {target === "localnet" && (!node?.miner?.running || busy !== null) && <MinerNotice compact />}
       {recordProblems.length > 0 && (
         <div role="status" className="rounded border border-warn/40 bg-warn/10 p-2 text-[12px] text-warn break-words">
-          {recordProblems.length} record{recordProblems.length === 1 ? "" : "s"} under .hardkas/artifacts/silver could not be read as expected (see the Console). A newer HardKas CLI may have changed their format; the IDE was tested with {cli?.pinned ?? "0.13.0-rc.1"}.
+          {recordProblems.length} record{recordProblems.length === 1 ? "" : "s"} under .hardkas/artifacts/silver could not be read as expected (see the Console). A newer HardKas CLI may have changed their format{cli ? `; the IDE was tested with ${cli.pinned}` : ""}.
         </div>
       )}
 
@@ -259,24 +274,24 @@ export function ContractGUI({ includeCovenants = true }: { includeCovenants?: bo
                       type="button"
                       data-testid={`covenant-genesis-btn-${c.name}`}
                       className="btn-primary flex-1 justify-center truncate"
-                      disabled={busy !== null}
-                      onClick={() => void handleCovenantGenesis(c).catch((e) => useSilver.getState().setError(e instanceof Error ? e.message : String(e)))}
+                      disabled={busy !== null || preparing !== null}
+                      onClick={() => void once("genesis", () => handleCovenantGenesis(c))}
                       title="Create Toccata Covenant v1 genesis output bound to covenantId"
                     >
                       <GitBranch size={13} className="shrink-0" />
-                      <span className="truncate">{busy === "covenant:genesis" ? "Creating Genesis…" : `Genesis ${c.name}`}</span>
+                      <span className="truncate">{busy === "covenant:genesis" ? "Creating Genesis…" : preparing === "genesis" ? "Compiling…" : `Genesis ${c.name}`}</span>
                     </button>
                   )}
                   {showPlainDeploy && (
                     <button
                       type="button"
                       className={clsx(hasPolicies ? "btn-ghost border border-border" : "btn-primary", "flex-1 justify-center truncate")}
-                      disabled={busy !== null}
-                      onClick={() => void handleDeploy(c).catch((e) => useSilver.getState().setError(e instanceof Error ? e.message : String(e)))}
+                      disabled={busy !== null || preparing !== null}
+                      onClick={() => void once("deploy", () => handleDeploy(c))}
                       title="Deploy contract P2SH output to localnet"
                     >
                       <Rocket size={13} className="shrink-0" />
-                      <span className="truncate">{busy === "deploy" ? "Deploying…" : `Deploy ${c.name}`}</span>
+                      <span className="truncate">{busy === "deploy" ? "Deploying…" : preparing === "deploy" ? "Compiling…" : `Deploy ${c.name}`}</span>
                     </button>
                   )}
                   <button
@@ -304,7 +319,12 @@ export function ContractGUI({ includeCovenants = true }: { includeCovenants?: bo
             type="button"
             className="btn-ghost shrink-0"
             disabled={!atPath}
-            onClick={() => void silver.loadDeployRecord(atPath).catch(() => undefined)}
+            onClick={() =>
+              void silver
+                .loadDeployRecord(atPath)
+                .then(() => useIde.getState().setStatus(`Loaded deploy record ${atPath}`))
+                .catch((e: unknown) => useIde.getState().setStatus(`Could not load ${atPath}: ${e instanceof Error ? e.message : String(e)}`))
+            }
             title="Load an existing deploy record ('At address')"
             aria-label="Load deploy record"
           >

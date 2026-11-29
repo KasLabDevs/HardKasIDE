@@ -40,7 +40,7 @@ Run one entry of a `.sil` contract on the Kaspa script engine, line by line: cur
 
 ## Use it
 
-1. Open the contract and the **SilverScript compiler** view. Fill the constructor arguments box (`[{"kind":"pubkey","value":"0x…"},{"kind":"int","value":1000}]`). *Show the dev accounts' public keys* lists the simnet dev accounts' keys to paste into `pubkey` arguments.
+1. Open the contract and the **SilverScript compiler** view. Fill the constructor arguments box (`[{"kind":"pubkey","value":"0x…"},{"kind":"int","value":1000}]`). *Show the dev accounts' public keys* lists the simnet dev accounts' keys to paste into `pubkey` arguments. Left empty, a contract whose constructor parameters are all `pubkey` is compiled with the dev accounts' keys (the first parameter alice's, the second bob's, as Deploy & Run proposes); the values are written to `<name>.constructor-args.json` next to the contract and the Console says which were used. Any other parameter type has no default: the compile stops and says which values are missing.
 2. In **SilverScript debugger**, pick the entry and fill its arguments. A `sig` argument is signed by a simnet dev account you choose.
 3. Click the gutter of the `.sil` file to set breakpoints (the same red dots as for tests), then **Debug**. It stops on the first line.
 4. Use **Continue** (to the next breakpoint), **Over**, **Into**, **Out**, **Opcode** (one script opcode) and **Stop**. *Eval* evaluates an expression with the current values (`currentBalance - withdrawSompi`).

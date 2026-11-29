@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { parseDetachQuery } from "@/utils/detach";
-import { useIde, type OpenFile } from "./ide";
+import { defaultOutlineOpen, useIde, type OpenFile } from "./ide";
 
 function mkFile(path: string, dirty = false): OpenFile {
   return {
@@ -73,7 +73,14 @@ describe("useIde secondary dock panel visibility", () => {
     useIde.getState().resetLayout();
   });
 
-  it("toggles right-docked panels such as Assistant open/hidden and restores on reveal or resetLayout", () => {
+  it("opens with the Assistant (agent) in the right column, the Outline closed so that column is its alone", () => {
+    expect(useIde.getState().docks.assistant).toBe("right");
+    expect(useIde.getState().outlineOpen).toBe(false);
+    expect(defaultOutlineOpen({ assistant: "left" })).toBe(true);
+  });
+
+  it("supports toggling right-docked secondary panels", () => {
+    useIde.getState().setDock("assistant", "right");
     expect(useIde.getState().docks.assistant).toBe("right");
     expect(useIde.getState().hiddenPanels.assistant).toBeUndefined();
 
@@ -92,5 +99,6 @@ describe("useIde secondary dock panel visibility", () => {
     useIde.getState().setPanelHidden("assistant", true);
     useIde.getState().resetLayout();
     expect(useIde.getState().hiddenPanels).toEqual({});
+    expect(useIde.getState().docks).toEqual({ deployRun: "main", assistant: "right" });
   });
 });
