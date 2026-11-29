@@ -3,7 +3,7 @@ import { Eraser, Loader2, Play, RefreshCw, RotateCw, Square } from "lucide-react
 import { InfoTip } from "@/components/InfoTip";
 import { useEngine } from "@/engine/context";
 import type { EnvironmentPlugin } from "@/plugins/environment";
-import { cliMismatch, useEnv } from "@/store/env";
+import { cliMismatch, cliVersionLabel, useEnv } from "@/store/env";
 import { ENVIRONMENTS, envOf, useIde } from "@/store/ide";
 import { OpSteps } from "@/shell/NodeOpProgress";
 import { ExplorerCard } from "./ExplorerCard";
@@ -26,6 +26,7 @@ export function ServersPanel() {
   const dockerMissing = docker !== null && (!docker.installed || !docker.running);
   const nodeOp = useEnv((s) => s.nodeOp);
   const cli = useEnv((s) => s.cli);
+  const devKeysMissing = useEnv((s) => s.devKeysMissing);
 
   return (
     <div className="text-xs">
@@ -127,10 +128,20 @@ export function ServersPanel() {
             {node?.status && <Row k="status" v={node.status} />}
           </div>
           {nodeOp && <div className="rounded border border-border bg-bg p-2"><OpSteps op={nodeOp} compact /></div>}
+          {/* The node runs but was started from another project: this one cannot sign until it has its dev accounts. */}
+          {target === "localnet" && node?.rpcReady && devKeysMissing && nodeBusy === null && (
+            <div role="alert" className="rounded border border-warn/50 bg-warn/10 p-2 space-y-1.5">
+              <div className="text-warn font-semibold">This project has no dev accounts yet</div>
+              <div className="text-fg-muted">The node was started from another project. alice…erin show their balances, but nothing can be signed here until their keystores exist in this project.</div>
+              <button type="button" className="btn-ghost w-full justify-center" onClick={() => void env.connectProject()} title="hardkas localnet start --toccata: adopts the running node and writes .hardkas/dev-accounts; nothing is restarted">
+                <Play size={12} /> Create the dev accounts
+              </button>
+            </div>
+          )}
           <MinerNotice />
           {cli && (
             <div className={clsx("text-[12px] break-words", cliMismatch(cli) ? "text-warn" : "text-fg-muted")} title={cli.command}>
-              CLI {cli.version ?? "not found"} · {cli.source === "project" ? "project node_modules" : cli.source === "npx" ? "npx" : cli.source === "env" ? "HARDKAS_BIN" : "repo"}
+              CLI {cliVersionLabel(cli)} · {cli.source === "project" ? "project node_modules" : cli.source === "npx" ? "npx" : cli.source === "env" ? "HARDKAS_BIN" : "repo"}
               {cliMismatch(cli) ? ` · the IDE was tested with ${cli.pinned}` : ""}
               {!cli.version && cli.error ? ` · ${cli.error}` : ""}
             </div>

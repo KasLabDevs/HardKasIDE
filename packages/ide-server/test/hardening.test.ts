@@ -14,6 +14,8 @@ const guard = await import("../src/guard.ts");
 const secretPaths = await import("../src/secretPaths.ts");
 const workspace = await import("../src/workspace.ts");
 const wsfs = await import("../src/fs.ts");
+const runner = await import("../src/runner.ts");
+const updates = await import("../src/updates.ts");
 const { agentEnv } = await import("../src/acpAgent.ts");
 const { isInternalAddress } = await import("../src/plugins.ts");
 
@@ -123,6 +125,56 @@ describe("workspace: trust and refused folders", () => {
     assert.equal(await workspace.isTrusted(dir), true);
     assert.equal(await workspace.isTrusted(path.join(dir, "contracts")), true, "subfolders inherit");
     await workspace.requireTrusted(dir);
+  });
+
+  it("the CLI is asked for its version once the folder is trusted: the untrusted answer is not kept", async () => {
+    const dir = await makeProject();
+    const fake = path.join(await makeDir("hk-harden-cli-"), "fake-hardkas.js");
+    await fs.writeFile(fake, 'console.log("9.9.9");\n', "utf8");
+    const before = process.env.HARDKAS_BIN;
+    process.env.HARDKAS_BIN = fake;
+    try {
+      await workspace.openWorkspace(dir);
+      const untrusted = await runner.cliInfo(dir);
+      assert.equal(untrusted.version, null);
+      assert.equal(untrusted.untrusted, true);
+      assert.match(untrusted.error ?? "", /not trusted/);
+      await workspace.trustFolder(dir);
+      const trusted = await runner.cliInfo(dir);
+      assert.equal(trusted.version, "9.9.9", "the CLI runs now, without a refresh and without restarting the server");
+      assert.equal(trusted.untrusted, undefined);
+    } finally {
+      if (before === undefined) delete process.env.HARDKAS_BIN;
+      else process.env.HARDKAS_BIN = before;
+      workspace.closeWorkspace();
+    }
+  });
+
+  it("an untrusted folder's CLI is unknown, not missing: no CLI update is announced for it", async () => {
+    const dir = await makeProject();
+    const pinned = runner.HARDKAS_CLI_VERSION;
+    await fs.writeFile(path.join(dir, "package.json"), JSON.stringify({ name: "p", devDependencies: { "@hardkas/cli": pinned } }), "utf8");
+    await fs.mkdir(path.join(dir, "node_modules", "@hardkas", "cli"), { recursive: true });
+    await fs.writeFile(path.join(dir, "node_modules", "@hardkas", "cli", "package.json"), JSON.stringify({ name: "@hardkas/cli", version: pinned }), "utf8");
+    const before = { fetch: globalThis.fetch, ide: process.env.HARDKAS_IDE_UPDATES_URL, npm: process.env.HARDKAS_CLI_NPM_URL };
+    process.env.HARDKAS_IDE_UPDATES_URL = "https://example.invalid/ide/untrusted";
+    process.env.HARDKAS_CLI_NPM_URL = "https://example.invalid/npm/untrusted";
+    globalThis.fetch = (async (input: string | URL | Request) =>
+      String(input).includes("/npm/") ? new Response(JSON.stringify({ latest: pinned, next: pinned }), { status: 200 }) : new Response(JSON.stringify({ tag_name: "v0.0.1", assets: [] }), { status: 200 })) as typeof fetch;
+    try {
+      await workspace.openWorkspace(dir);
+      const report = await updates.checkUpdates({ cwd: dir, currentIdeVersion: "9.9.9", force: true });
+      assert.equal(report.cli.runtimeVersion, null, "the CLI was not run");
+      assert.equal(report.cli.reason, null);
+      assert.equal(report.cli.hasUpdate, false);
+    } finally {
+      globalThis.fetch = before.fetch;
+      if (before.ide === undefined) delete process.env.HARDKAS_IDE_UPDATES_URL;
+      else process.env.HARDKAS_IDE_UPDATES_URL = before.ide;
+      if (before.npm === undefined) delete process.env.HARDKAS_CLI_NPM_URL;
+      else process.env.HARDKAS_CLI_NPM_URL = before.npm;
+      workspace.closeWorkspace();
+    }
   });
 
   it("opening an untrusted folder reports trusted: false and writes nothing into it", async () => {

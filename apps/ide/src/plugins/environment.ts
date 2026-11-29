@@ -41,7 +41,7 @@ export class EnvironmentPlugin extends Plugin {
       location: "sidePanel",
       icon: Server,
       order: 15,
-      methods: ["refresh", "refreshNode", "refreshDocker", "refreshCli", "refreshAccounts", "startNode", "stopNode", "restartNode", "resetNode", "createAccount", "copyPrivateKey", "getPrivateKey", "fund", "fundAll", "startMiner", "stopMiner", "mineBurst"],
+      methods: ["refresh", "refreshNode", "refreshDocker", "refreshCli", "refreshAccounts", "startNode", "connectProject", "stopNode", "restartNode", "resetNode", "createAccount", "copyPrivateKey", "getPrivateKey", "fund", "fundAll", "startMiner", "stopMiner", "mineBurst"],
       events: ["nodeChanged", "accountsChanged", "minerChanged"]
     });
   }
@@ -82,6 +82,8 @@ export class EnvironmentPlugin extends Plugin {
   async refresh(): Promise<void> {
     await Promise.all([this.refreshNode(true), this.refreshAccounts(), this.refreshCli()]);
     useEnv.getState().touch();
+    // Node and accounts are both known now: a project without its dev accounts on a running node gets them.
+    void this.maybeConnectProject();
   }
 
   /** Which hardkas the server runs for this workspace; the status bar warns when it is not the tested version. */
@@ -97,7 +99,8 @@ export class EnvironmentPlugin extends Plugin {
       useEnv.getState().setCli(cli);
       if (cli.version && cli.version !== cli.pinned) {
         this.console().warn(`HardKas CLI ${cli.version} (${cli.source}); this IDE was tested with ${cli.pinned}. Records and command output may differ.`);
-      } else if (!cli.version) {
+      } else if (!cli.version && !cli.untrusted) {
+        // Not run in an untrusted folder is a state the trust banner already explains, not a failure to report.
         this.console().warn(`The hardkas CLI did not answer --version (${cli.command}): ${cli.error ?? "unknown error"}`);
       }
     } catch {
@@ -184,6 +187,43 @@ export class EnvironmentPlugin extends Plugin {
   /** `localnet stop` stops the node and its CPU miner (plain `node stop` would leave the miner running). */
   async stopNode(): Promise<void> {
     await this.runOp("stop", "Stopping the local node", [this.stepStopNode()], "The node is stopped. Transactions on the Local node will fail until it is started.");
+  }
+
+  /**
+   * Gives this project its dev accounts on a node that is already running. HardKas writes the keystores of
+   * alice…erin into the project on `localnet start`; on a running node that command adopts it (the identity is
+   * checked, nothing is restarted, nothing is funded) and writes them. Funding stays its own step.
+   */
+  async connectProject(): Promise<void> {
+    await this.runOp(
+      "connect",
+      "Connecting this project to the local node",
+      [
+        { label: "Creating this project's dev accounts (the node keeps running)", run: async () => this.runCli(["localnet", "start", "--toccata", "--json"], "Could not create the dev accounts") },
+        this.stepLoadAccounts()
+      ],
+      "This project has its dev accounts alice…erin. The node was not restarted."
+    );
+  }
+
+  private connectTried = new Set<string>();
+
+  /**
+   * A project opened while the local node runs (another project started it) never went through "Start node", so it
+   * has no dev accounts: every balance shows, and the first deploy or payment fails with "no locally available key".
+   * Connect it once, by itself, as soon as that is seen. A failure stays in the Servers view and the guide's node
+   * step, which offer the same action; it is not retried behind the user's back.
+   */
+  private async maybeConnectProject(): Promise<void> {
+    const env = useEnv.getState();
+    const ide = useIde.getState();
+    const root = ide.workspace?.root;
+    if (!root || ide.workspace?.trusted === false || ide.target !== "localnet") return;
+    if (!env.devKeysMissing || !env.node?.rpcReady || env.nodeBusy !== null || env.nodeOp?.state === "running") return;
+    if (this.connectTried.has(root)) return;
+    this.connectTried.add(root);
+    this.console().info("The local node is already running and this project has no dev accounts yet: creating them (`hardkas localnet start` adopts the running node, it does not restart it).");
+    await this.connectProject().catch(() => undefined);
   }
 
   async restartNode(): Promise<void> {
@@ -320,6 +360,8 @@ export class EnvironmentPlugin extends Plugin {
       if (this.accountsInFlight?.promise === promise) {
         this.accountsInFlight = null;
       }
+      // After this read is over, never inside it: connecting reads the accounts again.
+      void this.maybeConnectProject();
     });
     this.accountsInFlight = { network, promise };
     return promise;
@@ -396,15 +438,18 @@ export class EnvironmentPlugin extends Plugin {
     const env = useEnv.getState();
     env.setAccountsBusy(true);
     try {
-      const [run, devKeyNames, devAddresses] = await Promise.all([
+      const [run, devKeysOnDisk, devAddresses] = await Promise.all([
         this.console().runHardkas(["accounts", "list", "--json"], { quiet: true }),
-        api.devkeys.list().catch(() => [] as string[]),
+        api.devkeys.list().catch(() => null),
         this.loadDevAccountAddresses()
       ]);
       if (seq !== this.accountsSeq) return useEnv.getState().accounts;
-      const devKeySet = new Set(devKeyNames);
+      const devKeySet = new Set(devKeysOnDisk ?? []);
       const prevByName = new Map(useEnv.getState().accounts.map((a) => [a.name, a]));
       const list = Array.isArray(run.result) ? (run.result as Array<{ name: string; kind: string; address: string }>) : [];
+      // On the local node a dev account signs with the keystore HardKas wrote into this project. Known only when the
+      // server answered which keystores exist: no answer is not "none".
+      env.setDevKeysMissing(devKeysMissing(network, list.map((a) => a.name), devKeysOnDisk));
       const accounts: AccountInfo[] = list.map((a) => {
         const prev = prevByName.get(a.name);
         const sameNet = prev?.balanceNetwork === network;
@@ -460,7 +505,10 @@ export class EnvironmentPlugin extends Plugin {
       // An untrusted folder runs no CLI, so it has no accounts to list yet: that is a state, not an error. The trust
       // banner says what to do, and trusting the folder refreshes the accounts.
       if (e instanceof IdeApiError && e.code === "UNTRUSTED_WORKSPACE") {
-        if (seq === this.accountsSeq) env.setAccounts([]);
+        if (seq === this.accountsSeq) {
+          env.setAccounts([]);
+          env.setDevKeysMissing(false);
+        }
         return [];
       }
       throw e;
@@ -813,6 +861,17 @@ function isUnsupportedCliFeature(run: Pick<RunResult, "result" | "stderr">, feat
 }
 
 const CANONICAL_SIMNET_ALIASES = new Set(["alice", "bob", "carol", "dave", "erin"]);
+
+/**
+ * True when the local node's dev accounts are listed but this project has no keystore for some of them.
+ * `onDisk` is what the server found in the project (`.hardkas/dev-accounts`, simnet entries of accounts.real.json),
+ * or null when it could not say: then nothing is claimed.
+ */
+export function devKeysMissing(network: string, listed: string[], onDisk: string[] | null): boolean {
+  if (network !== "simnet" || onDisk === null) return false;
+  const have = new Set(onDisk);
+  return listed.some((name) => CANONICAL_SIMNET_ALIASES.has(name) && !have.has(name));
+}
 
 export function isNonSimnetAddress(address: string): boolean {
   return Boolean(address) && !address.startsWith("kaspasim:") && !address.startsWith("kaspa:sim_");

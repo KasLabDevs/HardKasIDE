@@ -8,11 +8,11 @@
     "dapp": "node dapp/serve.mjs"
   },
   "dependencies": {
-    "@hardkas/sdk": "0.13.0-rc.3"
+    "@hardkas/sdk": "1.0.0"
   },
   "devDependencies": {
-    "@hardkas/cli": "0.13.0-rc.3",
-    "@hardkas/testing": "0.13.0-rc.3",
+    "@hardkas/cli": "1.0.0",
+    "@hardkas/testing": "1.0.0",
     "typescript": "^5.0.0",
     "vitest": "^2.0.0"
   }

@@ -169,7 +169,7 @@ export function EscrowTab() {
         {problems.length > 0 && (
           <div role="status" className="rounded border border-warn/40 bg-warn/10 p-2 text-[12px] text-warn break-words space-y-0.5">
             <div>
-              {problems.length} record{problems.length === 1 ? "" : "s"} under {ESCROW_DIR} could not be read as expected. A newer HardKas CLI may have changed their format; the IDE was tested with {cli?.pinned ?? "0.13.0-rc.1"}.
+              {problems.length} record{problems.length === 1 ? "" : "s"} under {ESCROW_DIR} could not be read as expected. A newer HardKas CLI may have changed their format{cli ? `; the IDE was tested with ${cli.pinned}` : ""}.
             </div>
             {problems.map((p) => (
               <div key={p.recordPath} className="font-mono text-fg-muted">

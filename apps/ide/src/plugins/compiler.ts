@@ -3,9 +3,11 @@ import { api } from "@/api/client";
 import { Plugin } from "@/engine/engine";
 import { CompilePanel } from "@/panels/CompilePanel";
 import { useDiagnostics } from "@/store/diagnostics";
+import { useEnv } from "@/store/env";
 import { useIde } from "@/store/ide";
 import { useSilver } from "@/store/silver";
 import { normalizeSilverArgsText } from "@/utils/silverArgs";
+import { defaultConstructorArgs, missingConstructorArgsHint, type CtorDefaults } from "@/utils/silverCtorDefaults";
 import { parseSilverDiagnostics } from "@/utils/silverInspector";
 import { lintSilverSource } from "@/utils/silverLinter";
 import type { EditorDiagnostic } from "./editor";
@@ -256,7 +258,33 @@ export class CompilerPlugin extends Plugin {
     return null;
   }
 
-  async compile(file: string, options?: { args?: string }): Promise<CompilationResult> {
+  private compiling = new Map<string, Promise<CompilationResult>>();
+
+  /**
+   * Compiles `file`. One compile of a file with the same arguments at a time: Ctrl+Enter reaches this twice (the
+   * editor's own action and the window shortcut), and two runs wrote two records for one keystroke.
+   */
+  compile(file: string, options?: { args?: string }): Promise<CompilationResult> {
+    const key = `${file}\n${options?.args ?? ""}`;
+    const running = this.compiling.get(key);
+    if (running) return running;
+    const p = this.doCompile(file, options).finally(() => this.compiling.delete(key));
+    this.compiling.set(key, p);
+    return p;
+  }
+
+  /** The text of `file`: the open tab's (it may hold unsaved edits), else the file on disk. */
+  private async sourceOf(file: string): Promise<string> {
+    const open = useIde.getState().openFiles.find((t) => t.path === file)?.content;
+    if (open) return open;
+    try {
+      return await this.call<string>("fileManager", "readFile", file);
+    } catch {
+      return "";
+    }
+  }
+
+  private async doCompile(file: string, options?: { args?: string }): Promise<CompilationResult> {
     const terminal = this.engine.get<ConsolePlugin>("console");
     this.emit("statusChanged", { key: "compiling", title: "Compiling…", type: "info" });
     await this.call("editor", "clearErrorMarkers", "silverc");
@@ -264,6 +292,8 @@ export class CompilerPlugin extends Plugin {
     const cliArgs = ["silver", "compile", file];
     const argsFile = this.argsFileFor(file);
     let usedArgsText: string | null = null;
+    /** Set when the constructor takes arguments and neither the user, the project nor a default gave them. */
+    let unfilled: CtorDefaults | null = null;
     if (options?.args !== undefined && options.args.trim() !== "") {
       JSON.parse(options.args); // fail early on invalid JSON
       // Hex bytes and "pubkey" are written in the CLI's own form (bytes as a list of numbers).
@@ -277,6 +307,19 @@ export class CompilerPlugin extends Plugin {
       if (existing !== null) {
         usedArgsText = existing.text;
         cliArgs.push("--args", existing.path);
+      } else {
+        // A contract with constructor parameters cannot be compiled without their values. A `pubkey` has an obvious
+        // one, a dev account's key, written to the args file so it is visible and can be changed; nothing else is guessed.
+        const defaults = defaultConstructorArgs(await this.sourceOf(file), useEnv.getState().accounts);
+        if (defaults?.argsText) {
+          await this.call("fileManager", "writeFile", argsFile, defaults.argsText);
+          await this.call("fileManager", "refresh");
+          usedArgsText = defaults.argsText;
+          cliArgs.push("--args", argsFile);
+          terminal.info(`${defaults.contract} was given no constructor arguments: compiling with ${defaults.filled.join(", ")} (written to ${argsFile}; change them in SilverScript compiler or in Deploy & Run).`);
+        } else if (defaults) {
+          unfilled = defaults;
+        }
       }
     }
     cliArgs.push("--json");
@@ -292,8 +335,11 @@ export class CompilerPlugin extends Plugin {
       contracts,
       recordPath: typeof raw?.recordPath === "string" ? raw.recordPath : undefined,
       raw,
-      errorText: ok ? undefined : messageOf(raw, run)
+      // silverc's own words for missing arguments are "unsupported feature: constructor argument count mismatch":
+      // say what is missing and where to write it, and keep the compiler's message after it.
+      errorText: ok ? undefined : unfilled ? `${missingConstructorArgsHint(unfilled)} (${messageOf(raw, run)})` : messageOf(raw, run)
     };
+    if (!ok && unfilled) terminal.warn(missingConstructorArgsHint(unfilled));
     this.lastResult = result;
     useSilver.getState().setCheckResult({
       file,

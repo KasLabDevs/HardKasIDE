@@ -21,7 +21,7 @@ import { useEngine } from "@/engine/context";
 import type { CompilerPlugin } from "@/plugins/compiler";
 import type { DebugPlugin } from "@/plugins/debug";
 import { useDebug } from "@/store/debug";
-import { useEnv } from "@/store/env";
+import { cliVersionLabel, useEnv } from "@/store/env";
 import type { EnvironmentPlugin } from "@/plugins/environment";
 import type { LineagePlugin } from "@/plugins/lineage";
 import { DEFAULT_ZOOM, MAX_ZOOM, MIN_ZOOM, envOf, useIde, type ExecutionTarget } from "@/store/ide";
@@ -910,7 +910,7 @@ function PropertiesDialog({ onClose }: { onClose: () => void }) {
               <span className="text-fg-muted">Active Target:</span>
               <span className="col-span-2 text-accent">{envOf(target).label}</span>
               <span className="text-fg-muted">HardKas CLI:</span>
-              <span className="col-span-2 text-fg">{cli?.version ?? "0.13.0-rc.3"}</span>
+              <span className="col-span-2 text-fg">{cli ? cliVersionLabel(cli) : "not found"}</span>
               <span className="text-fg-muted">SilverScript:</span>
               <span className="col-span-2 text-fg">silverc v{SILVER_TOOLCHAIN.silvercVersion} · pragma {SILVER_TOOLCHAIN.supportedPragma} · TX v1</span>
             </div>
@@ -942,7 +942,7 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
           <div>
             <div className="text-sm font-semibold text-fg">HardKas IDE</div>
             <div className="text-fg-muted">
-              Version {__APP_VERSION__} · HardKas CLI {cli?.version ?? "not found"}
+              Version {__APP_VERSION__} · HardKas CLI {cli ? cliVersionLabel(cli) : "not found"}
               {cli && cli.version !== cli.pinned ? ` (tested with ${cli.pinned})` : ""}
             </div>
           </div>

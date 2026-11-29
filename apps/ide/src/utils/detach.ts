@@ -94,7 +94,7 @@ export function openDetachedWindow(file: OpenFile): boolean {
   return Boolean(win);
 }
 
-/** The agent's window takes the right half of the screen, as it did docked (the desktop app also moves the IDE to the left half). */
+/** The agent's window takes the right half of the screen (the desktop app also moves the IDE to the left half). */
 export function rightHalfOfScreen(s: Pick<Screen, "availWidth" | "availHeight"> & { availLeft?: number; availTop?: number } = window.screen): string {
   const half = Math.floor(s.availWidth / 2);
   return `left=${(s.availLeft ?? 0) + half},top=${s.availTop ?? 0},width=${s.availWidth - half},height=${s.availHeight}`;

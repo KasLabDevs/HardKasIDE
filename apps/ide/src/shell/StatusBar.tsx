@@ -1,7 +1,7 @@
 import clsx from "clsx";
 import { AlertTriangle, FolderOpen, XCircle } from "lucide-react";
 import { useDiagnostics } from "@/store/diagnostics";
-import { cliMismatch, useEnv } from "@/store/env";
+import { cliMismatch, cliVersionLabel, useEnv } from "@/store/env";
 import { useEditorCursor } from "@/store/editorCursor";
 import { envOf, useIde } from "@/store/ide";
 import { useScripts } from "@/store/scripts";
@@ -80,9 +80,19 @@ export function StatusBar({ borderless = false }: { borderless?: boolean } = {})
       {/* A CLI other than the tested one is worth knowing, not worth shouting: a small ⚠, the details on hover. */}
       <span
         className="shrink-0 hidden sm:inline-flex items-center gap-1 tabular-nums"
-        title={cli ? (cliMismatch(cli) ? `This project uses hardkas ${cli.version} (from ${cli.source}); this IDE was tested with ${cli.pinned}. Records and command output may differ.` : `hardkas ${cli.version ?? "?"} from ${cli.source} (${cli.command})`) : "Asking the server which hardkas it runs…"}
+        title={
+          !cli
+            ? "Asking the server which hardkas it runs…"
+            : cli.untrusted
+              ? `hardkas has not been run: this folder is not trusted yet (${cli.command})`
+              : cliMismatch(cli)
+                ? `This project uses hardkas ${cli.version} (from ${cli.source}); this IDE was tested with ${cli.pinned}. Records and command output may differ.`
+                : cli.version
+                  ? `hardkas ${cli.version} from ${cli.source} (${cli.command})`
+                  : `hardkas did not answer (${cli.command})${cli.error ? `: ${cli.error}` : ""}`
+        }
       >
-        HardKas IDE {__APP_VERSION__} · CLI {cli ? (cli.version ?? "not found") : "…"}
+        HardKas IDE {__APP_VERSION__} · CLI {cli ? cliVersionLabel(cli) : "…"}
         {cliMismatch(cli) && <AlertTriangle size={11} className="text-warn" aria-label={`Tested with ${cli!.pinned}`} />}
       </span>
     </footer>

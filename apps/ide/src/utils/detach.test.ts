@@ -72,7 +72,7 @@ describe("tab isolation & detached window tab inheritance", () => {
     const launchedUrl = new URL((openSpy.mock.calls as unknown[][])[0][0] as string);
     expect(launchedUrl.searchParams.get("detachView")).toBe("assistant");
     expect(launchedUrl.searchParams.get("detachTab")).toBe(parentId);
-    // The agent's window takes the right half of the screen, as it did docked.
+    // The agent's window takes the right half of the screen.
     expect((openSpy.mock.calls as unknown[][])[0][2]).toContain("left=960,top=0,width=960,height=1040");
   });
 

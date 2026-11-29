@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { parseDetachQuery } from "@/utils/detach";
-import { agentHalfPercent, defaultOutlineOpen, useIde, type OpenFile } from "./ide";
+import { defaultOutlineOpen, useIde, type OpenFile } from "./ide";
 
 function mkFile(path: string, dirty = false): OpenFile {
   return {
@@ -73,12 +73,10 @@ describe("useIde secondary dock panel visibility", () => {
     useIde.getState().resetLayout();
   });
 
-  it("opens split in two: the Assistant (agent) in the right half, the Outline closed so that half is its alone", () => {
+  it("opens with the Assistant (agent) in the right column, the Outline closed so that column is its alone", () => {
     expect(useIde.getState().docks.assistant).toBe("right");
     expect(useIde.getState().outlineOpen).toBe(false);
     expect(defaultOutlineOpen({ assistant: "left" })).toBe(true);
-    expect(agentHalfPercent(1920)).toBe(50);
-    expect(agentHalfPercent(1100)).toBe(40);
   });
 
   it("supports toggling right-docked secondary panels", () => {

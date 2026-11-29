@@ -57,7 +57,15 @@ export class ConsolePlugin extends Plugin {
     const quiet = Boolean(options?.quiet); // background polling: no echo, no result block
     if (!quiet) state.log("command", label);
     state.setStatus(`Running: ${label}`);
-    const job = await api.jobs.run(args, { cwd: options?.cwd, command: options?.command, wait: quiet });
+    let job: JobSummary;
+    try {
+      job = await api.jobs.run(args, { cwd: options?.cwd, command: options?.command, wait: quiet });
+    } catch (e) {
+      // The command never started (the folder is not trusted, the server is away): without this the status bar
+      // said "Running: …" for good. The caller reports the reason; a background poll has nothing to report.
+      state.setStatus(quiet ? "" : `Not run: ${label}`);
+      throw e;
+    }
     this.emit("jobStarted", job);
     let stdoutBuffer = "";
     let stderrBuffer = "";

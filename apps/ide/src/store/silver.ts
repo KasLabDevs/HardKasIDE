@@ -121,7 +121,10 @@ export interface RecordProblem {
 }
 
 interface SilverState {
+  /** The contract compiled in this session; null after a reload until the next compile. */
   compiled: CompiledRecord | null;
+  /** How many silverCompile records the project holds: a contract was compiled here, in this session or before. */
+  compileRecords: number;
   deployments: DeployRecord[];
   spends: SpendRecord[];
   covenants: CovenantRecord[];
@@ -145,6 +148,7 @@ interface SilverState {
 
 export const useSilver = create<SilverState>((set) => ({
   compiled: null,
+  compileRecords: 0,
   deployments: [],
   spends: [],
   covenants: [],

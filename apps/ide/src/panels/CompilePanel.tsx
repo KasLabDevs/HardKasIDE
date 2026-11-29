@@ -98,6 +98,22 @@ export function CompilePanel() {
     void compiler.readArgs(currentSil).then((text) => setArgsJson(text ?? ""));
   }
 
+  // A compile started elsewhere (Ctrl+Enter, Getting started, Deploy & Run) is this panel's result too: without
+  // this the panel kept saying what the check-as-you-type found, "no errors", under a compile that had just failed.
+  useEffect(() => {
+    const show = (r: unknown) => {
+      const done = r as CompilationResult;
+      setResult(done);
+      // The compile may have written the arguments it used (a pubkey filled from a dev account): show them, unless
+      // the box already holds what the user typed.
+      void compiler.readArgs(done.file).then((text) => {
+        if (text) setArgsJson((current) => (current.trim() === "" ? text : current));
+      });
+    };
+    const offs = [engine.on("silverCompiler", "compilationFinished", show), engine.on("silverCompiler", "compilationFailed", show)];
+    return () => offs.forEach((off) => off());
+  }, [engine, compiler]);
+
   const compileSummary: SilverCompileSummary | null = useMemo(() => {
     if (!result || result.file !== currentSil) {
       if (liveCheck && !liveCheck.ok) {
@@ -134,6 +150,9 @@ export function CompilePanel() {
       errorText: result.errorText
     };
   }, [result, compiledRecord, currentSil, liveCheck]);
+
+  // The summary comes from the check-as-you-type alone: nothing was compiled, so nothing "compiled cleanly".
+  const checkedOnly = Boolean(compileSummary?.ok) && !(result && result.file === currentSil) && !(compiledRecord && compiledRecord.sourcePath === currentSil);
 
   // Requirement 5: Version & Pragma check
   const versionCheck = useMemo(() => analyzeSilverVersion(activeFileContent), [activeFileContent]);
@@ -299,7 +318,8 @@ export function CompilePanel() {
           <textarea
             id="compile-constructor-args"
             className="input font-mono text-[12px] h-14 resize-y"
-            placeholder='[{"kind":"int","value":7}] — leave empty if no constructor params'
+            placeholder='[{"kind":"pubkey","value":"3e1b…"},{"kind":"int","value":7}] — leave empty for no parameters, or to give each pubkey the key of a dev account'
+            title="One value per constructor parameter, in order. Left empty, a contract whose parameters are all pubkey is compiled with the dev accounts' public keys (alice, bob…); other types need a value here."
             value={argsJson}
             onChange={(e) => setArgsJson(e.target.value)}
           />
@@ -374,7 +394,9 @@ export function CompilePanel() {
                 ) : (
                   <>
                     <CheckCircle2 size={13} className="text-ok shrink-0" />
-                    <span className="text-ok">Compiled cleanly ({diagnostics.length} warnings)</span>
+                    <span className="text-ok" title={checkedOnly ? "Checked as you type with placeholder constructor values. Compile to produce the contract's script and record." : undefined}>
+                      {checkedOnly ? "No errors found" : "Compiled cleanly"} ({diagnostics.length} warnings){checkedOnly ? " · not compiled yet" : ""}
+                    </span>
                   </>
                 )}
               </span>

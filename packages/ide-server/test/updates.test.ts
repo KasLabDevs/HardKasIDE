@@ -21,6 +21,8 @@ const RELEASE_ASSETS = [
   "hardkas-ide_0.3.0_arm64.deb"
 ].map((name) => ({ name, browser_download_url: DL + name }));
 const only = (...names: string[]) => names.map((name) => ({ name, browser_download_url: DL + name }));
+/** A CLI release newer than whatever the IDE pins, so these tests survive the next change of the pin. */
+const NEWER_CLI = "99.0.0";
 
 const origFetch = globalThis.fetch;
 const origIdeUrl = process.env.HARDKAS_IDE_UPDATES_URL;
@@ -144,14 +146,14 @@ describe("checkUpdates", () => {
         if (ideFetches === 1) throw new Error("network down");
         return new Response(JSON.stringify({ tag_name: "v0.2.0", html_url: "https://github.com/KasLabDevs/HardKasIDE/releases/tag/v0.2.0", assets: [] }), { status: 200 });
       }
-      return new Response(JSON.stringify({ latest: "0.14.0" }), { status: 200 });
+      return new Response(JSON.stringify({ latest: NEWER_CLI }), { status: 200 });
     }) as typeof fetch;
 
     const offline = await checkUpdates({ cwd: ws, currentIdeVersion: "0.2.0", force: false });
     assert.equal(offline.ide.hasUpdate, false);
     assert.match(offline.ide.error ?? "", /network down/);
-    assert.equal(offline.cli.targetVersion, "0.14.0");
-    assert.equal(offline.cli.updateCommand, "npm install -D @hardkas/cli@0.14.0");
+    assert.equal(offline.cli.targetVersion, NEWER_CLI);
+    assert.equal(offline.cli.updateCommand, `npm install -D @hardkas/cli@${NEWER_CLI}`);
 
     // Non-forced second call hits cache.
     await checkUpdates({ cwd: ws, currentIdeVersion: "0.2.0", force: false });
@@ -163,6 +165,39 @@ describe("checkUpdates", () => {
     assert.equal(online.ide.error, null);
     assert.equal(online.ide.latestVersion, "0.2.0");
     assert.equal(online.ide.hasUpdate, false);
+  });
+
+  it("offers nothing to a project on the pinned CLI; npm's next tag counts only while the pin is a prerelease", async () => {
+    const ws = await makeTempWorkspace({ lockfile: "package-lock.json", cliDevDep: HARDKAS_CLI_VERSION, installedCliVersion: HARDKAS_CLI_VERSION });
+    // A CLI that answers the pinned version, so the test neither runs npx nor depends on what is installed.
+    const fake = path.join(ws, "fake-hardkas.js");
+    await fs.writeFile(fake, `console.log(${JSON.stringify(HARDKAS_CLI_VERSION)});\n`, "utf8");
+    const origBin = process.env.HARDKAS_BIN;
+    process.env.HARDKAS_BIN = fake;
+    const npmUrl = `https://example.invalid/npm/${Date.now()}-6`;
+    process.env.HARDKAS_IDE_UPDATES_URL = `https://example.invalid/ide/${Date.now()}-6`;
+    process.env.HARDKAS_CLI_NPM_URL = npmUrl;
+    const next = "99.0.0-rc.1";
+    globalThis.fetch = (async (input: string | URL | Request) =>
+      String(input) === npmUrl
+        ? new Response(JSON.stringify({ latest: HARDKAS_CLI_VERSION, next }), { status: 200 })
+        : new Response(JSON.stringify({ tag_name: "v0.2.0", assets: [] }), { status: 200 })) as typeof fetch;
+    try {
+      const { cli } = await checkUpdates({ cwd: ws, currentIdeVersion: "0.2.0", force: true });
+      assert.equal(cli.runtimeVersion, HARDKAS_CLI_VERSION);
+      assert.equal(cli.npmNext, next);
+      if (HARDKAS_CLI_VERSION.includes("-")) {
+        assert.equal(cli.targetVersion, next, "an IDE pinned to a release candidate follows npm's next tag");
+        assert.equal(cli.hasUpdate, true);
+      } else {
+        assert.equal(cli.targetVersion, HARDKAS_CLI_VERSION, "an IDE pinned to a stable CLI never proposes a prerelease");
+        assert.equal(cli.hasUpdate, false);
+        assert.equal(cli.reason, null);
+      }
+    } finally {
+      if (origBin === undefined) delete process.env.HARDKAS_BIN;
+      else process.env.HARDKAS_BIN = origBin;
+    }
   });
 
   /** Serves `release` as the IDE releases API and returns the IDE part of the report. */

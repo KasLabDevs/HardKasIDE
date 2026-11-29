@@ -55,7 +55,7 @@ export const STARTER_CONTRACTS: readonly StarterContractOption[] = [
     label: "Empty Workspace (no starter contract)",
     badge: "Minimal",
     defaultClass: "",
-    description: "Scaffolds hardkas.config.ts, package.json, contracts/, scripts/ and test/ without generating a starter .sil file."
+    description: "Scaffolds hardkas.config.ts, package.json, contracts/ and test/ without generating a starter .sil file."
   }
 ];
 

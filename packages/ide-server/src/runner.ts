@@ -16,8 +16,12 @@ const IDE_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)),
  * text to stderr, so stdout is parsed as JSON at the end when possible.
  */
 
-/** The CLI version the IDE was built and tested against; the npx fallback pins it. */
-export const HARDKAS_CLI_VERSION = "0.13.0-rc.3";
+/**
+ * The CLI version the IDE was built and tested against. The npx fallback runs it, New project writes it into the
+ * project's package.json, and every "tested with" notice names it. CI and scripts/check-templates.mjs install silverc
+ * with the same version (test/cli-pin.test.ts keeps them equal).
+ */
+export const HARDKAS_CLI_VERSION = "1.0.0";
 
 export interface CliInfo {
   /** What `hardkas --version` printed, or null when it could not run. */
@@ -28,23 +32,29 @@ export interface CliInfo {
   source: "project" | "env" | "repo" | "npx";
   command: string;
   error: string | null;
+  /** True when the CLI was not run because the folder is not trusted yet (so `version` says nothing about it). */
+  untrusted?: boolean;
 }
 
 const cliInfoCache = new Map<string, Promise<CliInfo>>();
+const CLI_FAILURE_TTL_MS = 30_000;
 
 /**
  * Which hardkas the IDE actually runs for `cwd` (the open workspace, or the server's folder before one is
- * open) and its version. Cached per folder: resolving means spawning the CLI once.
+ * open) and its version. Cached per folder: resolving means spawning the CLI once. Only an answer from the CLI is
+ * kept for good: "not trusted yet" is never cached and "did not answer" expires, so trusting the folder or running
+ * `npm install` shows the CLI without restarting the server.
  */
-export function cliInfo(cwd: string, force = false): Promise<CliInfo> {
+export async function cliInfo(cwd: string, force = false): Promise<CliInfo> {
+  // `hardkas --version` loads the project's hardkas.config.ts, which is code: not in a folder the user has not trusted.
+  if (getRoot() && isInsideDir(cwd, getRoot()!) && !(await isTrusted(cwd))) {
+    const resolved = await resolveHardkas(cwd);
+    return { version: null, pinned: HARDKAS_CLI_VERSION, source: resolved.source ?? "project", command: resolved.command, error: "not run: this folder is not trusted yet", untrusted: true };
+  }
   const cached = cliInfoCache.get(cwd);
   if (cached && !force) return cached;
   const p = (async (): Promise<CliInfo> => {
     const resolved = await resolveHardkas(cwd);
-    // `hardkas --version` loads the project's hardkas.config.ts, which is code: not in a folder the user has not trusted.
-    if (getRoot() && isInsideDir(cwd, getRoot()!) && !(await isTrusted(cwd))) {
-      return { version: null, pinned: HARDKAS_CLI_VERSION, source: resolved.source ?? "project", command: resolved.command, error: "not run: this folder is not trusted yet" };
-    }
     const source: CliInfo["source"] =
       resolved.source ??
       (resolved.prefix.length > 0 ? "npx" : process.env.HARDKAS_BIN === resolved.command ? "env" : resolved.command.startsWith(cwd) ? "project" : "repo");
@@ -67,6 +77,14 @@ export function cliInfo(cwd: string, force = false): Promise<CliInfo> {
     });
   })();
   cliInfoCache.set(cwd, p);
+  // A CLI that did not answer (not installed yet, npx without network) is asked again after a moment, not on every
+  // request: several views ask at once, and one npx attempt can take a minute.
+  void p.then((info) => {
+    if (info.version !== null) return;
+    setTimeout(() => {
+      if (cliInfoCache.get(cwd) === p) cliInfoCache.delete(cwd);
+    }, CLI_FAILURE_TTL_MS).unref();
+  });
   return p;
 }
 

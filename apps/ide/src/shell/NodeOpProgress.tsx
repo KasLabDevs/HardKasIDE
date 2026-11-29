@@ -73,8 +73,9 @@ export function NodeOpBanner() {
   );
 }
 
-const RETRY: Record<NodeOp["kind"], { label: string; method: "startNode" | "stopNode" | "restartNode" } | null> = {
+const RETRY: Record<NodeOp["kind"], { label: string; method: "startNode" | "stopNode" | "restartNode" | "connectProject" } | null> = {
   start: { label: "Try again", method: "startNode" },
+  connect: { label: "Try again", method: "connectProject" },
   restart: { label: "Try again", method: "restartNode" },
   stop: { label: "Try again", method: "stopNode" },
   reset: null // destructive: run it again on purpose from the Servers panel, never from a one-click retry

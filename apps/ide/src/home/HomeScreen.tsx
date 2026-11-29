@@ -48,14 +48,16 @@ export function HomeScreen({ onOpened }: Props) {
       ? "checking cli"
       : cli?.version
         ? `cli ${cli.version}`
-        : `cli missing (${cli?.pinned ?? "0.13.0-rc.3"})`;
+        : cli
+          ? `cli missing (${cli.pinned})`
+          : "cli missing";
 
   const cliTitle =
     cli === undefined
       ? "Checking HardKas CLI version"
       : cli?.version
         ? `HardKas CLI ${cli.version} (${cli.source})${cli.version !== cli.pinned ? ` — tested with ${cli.pinned}` : ""}`
-        : cli?.error ?? `HardKas CLI not found (tested with ${cli?.pinned ?? "0.13.0-rc.3"})`;
+        : cli?.error ?? `HardKas CLI not found${cli ? ` (tested with ${cli.pinned})` : ""}`;
 
   return (
     <div className="h-full overflow-auto bg-bg">

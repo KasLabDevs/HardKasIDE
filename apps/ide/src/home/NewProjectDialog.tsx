@@ -98,7 +98,7 @@ export function NewProjectDialog({ defaultParent, onClose, onCreated }: Props) {
   const resolvedContractFile = `${(className.trim() || selectedStarter.defaultClass || "Contract").replace(/\.sil$/, "")}.sil`;
 
   const steps = [
-    { id: 1, label: "Scaffolding HardKas project structure (contracts/, scripts/, test/)" },
+    { id: 1, label: "Scaffolding HardKas project structure (contracts/, test/)" },
     {
       id: 2,
       label:
@@ -370,7 +370,7 @@ export function NewProjectDialog({ defaultParent, onClose, onCreated }: Props) {
                       <div>
                         <div className="font-medium text-fg">Create a minimal workspace (skip blueprint selection)</div>
                         <div className="text-[11.5px] text-fg-muted mt-0.5">
-                          Creates <code>contracts/</code>, <code>scripts/</code>, <code>test/</code>, <code>hardkas.config.ts</code> and <code>package.json</code> with no starter contract or frontend.
+                          Creates <code>contracts/</code>, <code>test/</code>, <code>hardkas.config.ts</code> and <code>package.json</code> with no starter contract or frontend.
                         </div>
                       </div>
                     </label>
@@ -555,7 +555,7 @@ export function NewProjectDialog({ defaultParent, onClose, onCreated }: Props) {
                         <div>
                           <div className="font-medium text-fg">Contracts &amp; SDK only</div>
                           <div className="text-[11px] text-fg-muted mt-0.5">
-                            Standard workspace with <code>contracts/</code>, <code>scripts/</code> and <code>test/</code>.
+                            Standard workspace with <code>contracts/</code> and <code>test/</code>.
                           </div>
                         </div>
                       </label>
@@ -636,7 +636,6 @@ export function NewProjectDialog({ defaultParent, onClose, onCreated }: Props) {
                         {selectedStarter.supportsFanout ? ` · 1:${fanout}` : ""})
                       </div>
                     )}
-                    <div className="pl-4 text-fg">├── scripts/</div>
                     <div className="pl-4 text-fg">├── test/</div>
                     {effectiveFrontend !== "none" && (
                       <div className="pl-4 text-accent">

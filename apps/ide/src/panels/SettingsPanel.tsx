@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useEnv } from "@/store/env";
+import { cliVersionLabel, useEnv } from "@/store/env";
 import { useIde } from "@/store/ide";
 import { useUpdates } from "@/store/updates";
 
@@ -52,7 +52,7 @@ export function SettingsPanel() {
         <div className="label">Updates</div>
         <dl className="space-y-1 mb-2">
           <Row k="IDE" v={`v${__APP_VERSION__}`} mono />
-          <Row k="CLI" v={cli?.version ? `v${cli.version} (${cli.source})` : "not found"} mono />
+          <Row k="CLI" v={cli?.version ? `v${cli.version} (${cli.source})` : cli ? cliVersionLabel(cli) : "not found"} mono />
           <Row k="status" v={checking ? "checking…" : updateSummary} />
         </dl>
         <button

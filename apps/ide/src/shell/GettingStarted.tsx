@@ -49,7 +49,8 @@ interface Step {
 
 // ---------------------------------------------------------------- the tools
 
-type ToolState = "ok" | "warn" | "bad";
+/** "wait": not checked yet, because the check runs the project's CLI and the folder is not trusted. */
+type ToolState = "ok" | "warn" | "bad" | "wait";
 
 interface ToolCheck {
   id: string;
@@ -66,21 +67,37 @@ interface ToolsReport {
   ready: boolean;
 }
 
-/** One report per page load, shared by every mount of the guide; "Check again" replaces it. */
-let toolsCache: ToolsReport | null = null;
+/**
+ * One report per project and trust state, shared by every mount of the guide; "Check again" replaces it. Trusting the
+ * folder (or opening another project) asks again: the report of an untrusted folder says nothing about its CLI.
+ */
+let toolsCache: { key: string; report: ToolsReport } | null = null;
 
-type DoctorJson = { toolchains?: Record<string, { ok?: boolean; detail?: string }> };
+function toolsKey(workspace: { root: string | null; trusted?: boolean } | null): string {
+  return `${workspace?.root ?? ""}|${workspace?.trusted === false ? "untrusted" : "trusted"}`;
+}
+
+type DoctorJson = { silverscript?: { releaseTag?: string }; toolchains?: Record<string, { ok?: boolean; detail?: string }> };
+
+/** `silver doctor` describes a verified toolchain by its version ("2.1.0") or by its asset and checksum. */
+function toolchainDetail(id: string, detail: string | undefined, doctor: DoctorJson | null): string {
+  const first = detail?.split(" ")[0] ?? "";
+  if (/^\d/.test(first)) return `${first}, installed and verified.`;
+  const version = id === "silverc" ? doctor?.silverscript?.releaseTag : undefined;
+  return `${version ?? "installed"}, verified${first ? ` (${first})` : ""}.`;
+}
 
 /**
  * What the first steps need, each asked from its source: Node on the PATH (`/api/system`), the hardkas CLI the
  * server resolved (`/api/cli`), silverc and kaspa-wasm (`hardkas silver doctor`), Docker for the local node.
+ * In a folder that is not trusted yet the CLI is not run, so its three rows wait for the trust instead of failing.
  */
-async function checkTools(engine: ReturnType<typeof useEngine>, target: string): Promise<ToolsReport> {
+async function checkTools(engine: ReturnType<typeof useEngine>, target: string, trusted: boolean, fresh = false): Promise<ToolsReport> {
   const console = engine.get<ConsolePlugin>("console");
   const [sys, cli, doctor] = await Promise.all([
     api.system().then((s) => s as typeof s & { nodeOnPath?: string | null; nodeRequired?: string }).catch(() => null),
-    api.cli().catch(() => null),
-    console.runHardkas(["silver", "doctor", "--json"], { quiet: true }).catch(() => null)
+    trusted ? api.cli(fresh).catch(() => null) : Promise.resolve(null),
+    trusted ? console.runHardkas(["silver", "doctor", "--json"], { quiet: true }).catch(() => null) : Promise.resolve(null)
   ]);
   const checks: ToolCheck[] = [];
   const install = (id: string) => async () => {
@@ -98,18 +115,22 @@ async function checkTools(engine: ReturnType<typeof useEngine>, target: string):
   else if (sys.nodeOnPath !== required) checks.push({ id: "node", label: "Node.js", state: "warn", detail: `${sys.nodeOnPath} on the PATH; the HardKas CLI requires ${required} exactly (hardkas doctor says so too).`, fix: { label: "Get Node", icon: <ExternalLink size={12} />, run: () => void window.open("https://nodejs.org/en/download", "_blank", "noopener") } });
   else checks.push({ id: "node", label: "Node.js", state: "ok", detail: `${sys.nodeOnPath}, the release HardKas requires.` });
 
-  if (!cli || !cli.version) checks.push({ id: "cli", label: "HardKas CLI", state: "bad", detail: cli?.error ? `hardkas did not answer: ${cli.error}` : "hardkas not found. In the project: npm i -D @hardkas/cli@" + (cli?.pinned ?? "latest") });
+  const waiting = "Checked once you trust this folder (the banner above): the check runs the project's CLI.";
+  if (!trusted) checks.push({ id: "cli", label: "HardKas CLI", state: "wait", detail: waiting });
+  else if (!cli || !cli.version) checks.push({ id: "cli", label: "HardKas CLI", state: "bad", detail: cli?.error ? `hardkas did not answer: ${cli.error}` : "hardkas not found. In the project: npm i -D @hardkas/cli@" + (cli?.pinned ?? "latest") });
   else if (cli.version !== cli.pinned) checks.push({ id: "cli", label: "HardKas CLI", state: "warn", detail: `${cli.version} (${cli.source}); this IDE was tested with ${cli.pinned}.` });
   else checks.push({ id: "cli", label: "HardKas CLI", state: "ok", detail: `${cli.version} (${cli.source === "project" ? "the project's own" : cli.source}).` });
 
-  const chains = (doctor?.result as DoctorJson | null)?.toolchains ?? null;
+  const doctorJson = (doctor?.result as DoctorJson | null) ?? null;
+  const chains = doctorJson?.toolchains ?? null;
   for (const [id, label] of [
     ["silverc", "silverc (SilverScript compiler)"],
     ["kaspa-wasm", "kaspa-wasm (Kaspa SDK)"]
   ] as const) {
     const tc = chains?.[id];
-    if (!chains) checks.push({ id, label, state: "bad", detail: doctor ? "hardkas silver doctor gave no toolchain report." : "Could not run hardkas silver doctor.", fix: { label: `Install ${id}`, icon: <Download size={12} />, run: install(id) } });
-    else if (tc?.ok) checks.push({ id, label, state: "ok", detail: tc.detail ? tc.detail.split(" ")[0] : "installed and verified." });
+    if (!trusted) checks.push({ id, label, state: "wait", detail: waiting });
+    else if (!chains) checks.push({ id, label, state: "bad", detail: doctor ? "hardkas silver doctor gave no toolchain report." : "Could not run hardkas silver doctor.", fix: { label: `Install ${id}`, icon: <Download size={12} />, run: install(id) } });
+    else if (tc?.ok) checks.push({ id, label, state: "ok", detail: toolchainDetail(id, tc.detail, doctorJson) });
     else checks.push({ id, label, state: "bad", detail: tc?.detail ?? "not installed.", fix: { label: `Install ${id}`, icon: <Download size={12} />, run: install(id) } });
   }
 
@@ -121,7 +142,7 @@ async function checkTools(engine: ReturnType<typeof useEngine>, target: string):
     else checks.push({ id: "docker", label: "Docker", state: "ok", detail: `${d.serverVersion ?? "running"}.` });
   }
 
-  const ready = checks.every((c) => c.state !== "bad");
+  const ready = checks.every((c) => c.state !== "bad" && c.state !== "wait");
   return { at: Date.now(), checks, ready };
 }
 
@@ -131,8 +152,8 @@ function ToolRows({ report, busy, onFix, onRefresh }: { report: ToolsReport | nu
     <ul className="pl-6 space-y-0.5">
       {report.checks.map((c) => (
         <li key={c.id} className="flex items-center gap-2 text-[11px]">
-          <span className={clsx("shrink-0", c.state === "ok" ? "text-ok" : c.state === "warn" ? "text-warn" : "text-error")} aria-label={c.state}>
-            {c.state === "ok" ? <Check size={12} /> : c.state === "warn" ? <AlertTriangle size={12} /> : <XCircle size={12} />}
+          <span className={clsx("shrink-0", c.state === "ok" ? "text-ok" : c.state === "warn" ? "text-warn" : c.state === "wait" ? "text-fg-muted" : "text-error")} aria-label={c.state === "wait" ? "not checked yet" : c.state}>
+            {c.state === "ok" ? <Check size={12} /> : c.state === "warn" ? <AlertTriangle size={12} /> : c.state === "wait" ? <Circle size={12} /> : <XCircle size={12} />}
           </span>
           <span className="text-fg shrink-0">{c.label}</span>
           <span className="text-fg-muted truncate flex-1" title={c.detail}>
@@ -185,30 +206,44 @@ function GettingStarted({ onHide }: { onHide: () => void }) {
   const node = useEnv((s) => s.node);
   const accounts = useEnv((s) => s.accounts);
   const nodeBusy = useEnv((s) => s.nodeBusy);
+  const devKeysMissing = useEnv((s) => s.devKeysMissing);
   const compiled = useSilver((s) => s.compiled);
+  const compileRecords = useSilver((s) => s.compileRecords);
   const deployments = useSilver((s) => s.deployments);
   const spends = useSilver((s) => s.spends);
+  const workspace = useIde((s) => s.workspace);
+  const key = toolsKey(workspace);
   const [running, setRunning] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [tools, setTools] = useState<ToolsReport | null>(toolsCache);
+  const [tools, setTools] = useState<ToolsReport | null>(toolsCache?.key === key ? toolsCache.report : null);
   const [toolBusy, setToolBusy] = useState<string | null>(null);
 
   const env = () => engine.get<EnvironmentPlugin>("environment");
-  const runToolsCheck = async () => {
+  /** `fresh`: asked for by the user ("Check again"), so the server asks the CLI again instead of answering from memory. */
+  const runToolsCheck = async (fresh = false) => {
+    const ws = useIde.getState().workspace;
+    const forKey = toolsKey(ws);
     setToolBusy("check");
     try {
-      const report = await checkTools(engine, useIde.getState().target);
-      toolsCache = report;
+      const report = await checkTools(engine, useIde.getState().target, ws?.trusted !== false, fresh);
+      // The project or its trust changed while this ran: that report is about something else.
+      if (toolsKey(useIde.getState().workspace) !== forKey) return;
+      toolsCache = { key: forKey, report };
       setTools(report);
     } finally {
       setToolBusy(null);
     }
   };
   useEffect(() => {
-    if (!toolsCache) void runToolsCheck();
-    // The report is per page load; a mount with a cached report shows it as is.
+    if (toolsCache?.key === key) {
+      setTools(toolsCache.report);
+      return;
+    }
+    // Another project, or this one was just trusted: the report shown belongs to the state before.
+    setTools(null);
+    void runToolsCheck();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [key]);
   const fixTool = async (c: ToolCheck) => {
     if (!c.fix) return;
     setToolBusy(c.id);
@@ -216,7 +251,7 @@ function GettingStarted({ onHide }: { onHide: () => void }) {
     try {
       await c.fix.run();
       // An install changes the report; a link or a target switch changes nothing to re-read.
-      if (c.id === "silverc" || c.id === "kaspa-wasm") await runToolsCheck();
+      if (c.id === "silverc" || c.id === "kaspa-wasm") await runToolsCheck(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -234,6 +269,8 @@ function GettingStarted({ onHide }: { onHide: () => void }) {
   };
 
   const local = target === "localnet";
+  // The node runs, but it was started from another project: this one has no dev accounts of its own yet.
+  const connect = local && node?.rpcReady === true && devKeysMissing;
   const funded = accounts.some((a) => a.balanceSompi !== null && a.balanceSompi !== "0");
   const sil = firstSilFile(tree);
   const steps: Step[] = [
@@ -244,18 +281,27 @@ function GettingStarted({ onHide }: { onHide: () => void }) {
       done: tools?.ready === true,
       action: toolBusy === "check" ? "Checking…" : tools ? "Check again" : "Check",
       icon: <Wrench size={14} />,
-      run: runToolsCheck,
-      body: <ToolRows report={tools} busy={toolBusy} onFix={(c) => void fixTool(c)} onRefresh={() => void runToolsCheck()} />
+      run: () => runToolsCheck(true),
+      body: <ToolRows report={tools} busy={toolBusy} onFix={(c) => void fixTool(c)} onRefresh={() => void runToolsCheck(true)} />
     },
     {
       id: "node",
-      title: local ? "Start the local node" : target === "simulator" ? "Simulator: nothing to start" : "Public testnet: your own node",
-      detail: local ? "HardKas' rusty-kaspad in Docker, on a private simnet. Everything below runs on it." : target === "simulator" ? "The in-memory simulator needs no node and no Docker. Pick Local node in the bar above for a real chain." : "Transactions go to the testnet node in hardkas.config.ts.",
-      done: local ? node?.rpcReady === true : true,
-      action: nodeBusy === "start" ? "Starting…" : "Start node",
+      title: connect ? "Connect this project to the local node" : local ? "Start the local node" : target === "simulator" ? "Simulator: nothing to start" : "Public testnet: your own node",
+      detail: connect
+        ? "The node is already running (another project started it). This creates this project's dev accounts alice…erin; the node is not restarted."
+        : local
+          ? "HardKas' rusty-kaspad in Docker, on a private simnet. Everything below runs on it."
+          : target === "simulator"
+            ? "The in-memory simulator needs no node and no Docker. Pick Local node in the bar above for a real chain."
+            : "Transactions go to the testnet node in hardkas.config.ts.",
+      // A running node is not enough: without the project's dev accounts nothing below can sign, and in a folder
+      // not trusted yet nobody has looked whether it has them.
+      done: local ? node?.rpcReady === true && !devKeysMissing && workspace?.trusted !== false : true,
+      action: connect ? (nodeBusy === "connect" ? "Connecting…" : "Connect") : nodeBusy === "start" ? "Starting…" : "Start node",
       icon: <Server size={14} />,
       run: async () => {
-        if (local) await env().startNode();
+        if (connect) await env().connectProject();
+        else if (local) await env().startNode();
       }
     },
     {
@@ -277,7 +323,8 @@ function GettingStarted({ onHide }: { onHide: () => void }) {
       id: "compile",
       title: "Compile a SilverScript contract",
       detail: sil ? `${sil} with the pinned silverc (Ctrl+Enter in the editor does the same).` : "No .sil file in this project yet: start from a template (a contract with one entry), then compile it.",
-      done: compiled !== null,
+      // From the records, like the two steps below: a compile done before this page was loaded counts.
+      done: compiled !== null || compileRecords > 0,
       action: sil ? "Compile" : "Create a contract",
       icon: <FileCode2 size={14} />,
       run: async () => {

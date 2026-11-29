@@ -173,6 +173,7 @@ export class SilverPlugin extends Plugin {
       const list = newestFirst(markSpent(deploys, spends));
       const covenantList = newestFirst(markSupersededCovenants(covenantsRaw));
       useSilver.setState({
+        compileRecords: files.filter((f) => /silverCompile-/.test(f)).length,
         deployments: list,
         spends: newestFirst(spends),
         covenants: covenantList,
@@ -667,7 +668,15 @@ export class SilverPlugin extends Plugin {
 }
 
 function messageOf(raw: Record<string, unknown> | null, fallback: string): string {
-  if (raw && typeof raw.message === "string") return `${raw.code ? raw.code + ": " : ""}${raw.message}`;
-  if (raw && typeof raw.code === "string") return raw.code;
+  if (raw && typeof raw.message === "string") return `${raw.code ? raw.code + ": " : ""}${raw.message}${keyHint(raw.code)}`;
+  if (raw && typeof raw.code === "string") return `${raw.code}${keyHint(raw.code)}`;
   return fallback;
+}
+
+/**
+ * "No locally available key" for a dev account means its keystore is not in this project: HardKas writes alice…erin
+ * on `localnet start`, and a project opened while the node was already running never ran it. Say where that is done.
+ */
+function keyHint(code: unknown): string {
+  return typeof code === "string" && code.endsWith("ACCOUNT_KEY_UNAVAILABLE") ? " Create this project's dev accounts in Servers (Create the dev accounts, or Start), then try again." : "";
 }

@@ -227,6 +227,8 @@ export interface CliInfo {
   source: "project" | "env" | "repo" | "npx";
   command: string;
   error: string | null;
+  /** The CLI was not run because the folder is not trusted yet: `version` says nothing about it. */
+  untrusted?: boolean;
 }
 
 export interface CliCatalogArgument {
