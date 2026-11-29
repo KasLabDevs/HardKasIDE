@@ -84,7 +84,12 @@ async function checkTools(engine: ReturnType<typeof useEngine>, target: string):
   ]);
   const checks: ToolCheck[] = [];
   const install = (id: string) => async () => {
-    await console.runHardkas(["toolchain", "install", id, "--json"]);
+    const run = await console.runHardkas(["toolchain", "install", id, "--json"]);
+    // A failed install resolves: say why here (the Console is usually closed), not just leave the row red.
+    if (run.status !== "succeeded") {
+      const detail = run.stderr?.trim().split(/\r?\n/).filter(Boolean).pop();
+      throw new Error(`Installing ${id} failed${detail ? `: ${detail.slice(0, 200)}` : ` (exit ${run.exitCode})`}. It downloads from the internet; the Console has the full output.`);
+    }
   };
 
   const required = sys?.nodeRequired ?? "24.22.1";
@@ -256,7 +261,11 @@ function GettingStarted({ onHide }: { onHide: () => void }) {
     {
       id: "fund",
       title: "Give the dev accounts some KAS",
-      detail: local ? "alice, bob and the others get test coins from the localnet treasury; blocks are mined for it." : "The simulator's faucet credits the accounts at once.",
+      detail: local
+        ? "alice, bob and the others get test coins from the localnet treasury; blocks are mined for it."
+        : target === "rpc"
+          ? "The public testnet has no faucet in the IDE: get testnet KAS from a testnet-10 faucet for your account, or switch to the Simulator or the Local node."
+          : "The simulator's faucet credits the accounts at once.",
       done: funded,
       action: "Fund accounts",
       icon: <Coins size={14} />,

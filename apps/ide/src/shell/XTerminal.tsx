@@ -60,7 +60,15 @@ export function XTerminal({ tab, visible }: Props) {
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
-    term.loadAddon(new WebLinksAddon());
+    // Open the link itself: the addon's default opens about:blank and then navigates it, which in the desktop app
+    // left an empty window behind (the blank page stays in the app, the https page goes to the system browser).
+    term.loadAddon(
+      new WebLinksAddon((event, uri) => {
+        if (!/^https?:\/\//i.test(uri)) return;
+        event.preventDefault();
+        window.open(uri, "_blank", "noopener,noreferrer");
+      })
+    );
     term.open(host);
     termRef.current = term;
     fitRef.current = fit;

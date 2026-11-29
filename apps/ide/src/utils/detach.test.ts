@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getTabId } from "@/api/client";
-import { openDetachedWindow } from "@/utils/detach";
+import { openDetachedWindow, rightHalfOfScreen } from "@/utils/detach";
 
 const originalWindow = globalThis.window;
 
@@ -25,7 +25,8 @@ function installBrowserStub(search: string, href = `http://127.0.0.1:7421/${sear
           return bag.size;
         }
       } as Storage,
-      open: openSpy
+      open: openSpy,
+      screen: { availLeft: 0, availTop: 0, availWidth: 1920, availHeight: 1040 }
     } as unknown as Window
   });
   return { bag, openSpy };
@@ -71,5 +72,11 @@ describe("tab isolation & detached window tab inheritance", () => {
     const launchedUrl = new URL((openSpy.mock.calls as unknown[][])[0][0] as string);
     expect(launchedUrl.searchParams.get("detachView")).toBe("assistant");
     expect(launchedUrl.searchParams.get("detachTab")).toBe(parentId);
+    // The agent's window takes the right half of the screen, as it did docked.
+    expect((openSpy.mock.calls as unknown[][])[0][2]).toContain("left=960,top=0,width=960,height=1040");
+  });
+
+  it("puts the agent's window on the right half of a second monitor too", () => {
+    expect(rightHalfOfScreen({ availLeft: 1920, availTop: 0, availWidth: 2561, availHeight: 1400 })).toBe("left=3200,top=0,width=1281,height=1400");
   });
 });

@@ -51,7 +51,7 @@ export function cliInfo(cwd: string, force = false): Promise<CliInfo> {
     return new Promise((resolve) => {
       let out = "";
       let err = "";
-      const child = spawn(resolved.command, [...resolved.prefix, "--version"], { cwd, shell: resolved.shell, env: { ...process.env, NO_COLOR: "1" }, windowsHide: true });
+      const child = spawn(...shellSpawnArgs(resolved.command, [...resolved.prefix, "--version"], resolved.shell), { cwd, shell: resolved.shell, env: { ...process.env, NO_COLOR: "1" }, windowsHide: true });
       const timer = setTimeout(() => child.kill(), 60_000); // npx may download the package the first time
       child.stdout.on("data", (c: Buffer) => (out += c.toString("utf8")));
       child.stderr.on("data", (c: Buffer) => (err += c.toString("utf8")));
@@ -151,6 +151,18 @@ const ALLOWED_COMMANDS = new Set(["hardkas", "npx", "npm"]);
 const NPM_SUBCOMMANDS = new Set(["install", "i", "ci", "uninstall", "test", "t", "run", "run-script", "ls", "list", "outdated", "audit", "view", "info"]);
 const WIN_SHELL_UNSAFE = /[\0\r\n&|<>^%!]/;
 
+/**
+ * With `shell: true` on Windows, Node joins the command and its arguments with spaces and hands the line to
+ * `cmd /d /s /c` without quoting anything. A project under `C:\Users\Ana Maria\…` then runs
+ * `C:\Users\Ana` ("not recognized as an internal or external command"), and a file argument with a space splits
+ * in two. Quote the command and every argument that holds whitespace (and no quote of its own) on that path.
+ */
+export function shellSpawnArgs(command: string, args: string[], shell: boolean, platform: NodeJS.Platform = process.platform): [string, string[]] {
+  if (!shell || platform !== "win32") return [command, args];
+  const quote = (s: string) => (/\s/.test(s) && !s.includes('"') ? `"${s}"` : s);
+  return [quote(command), args.map(quote)];
+}
+
 export interface RunOptions {
   /** Arguments after `hardkas`, e.g. ["silver", "compile", "contract.sil", "--json"]. */
   args: string[];
@@ -233,7 +245,7 @@ export async function startJob(options: RunOptions): Promise<Job> {
 
   let child;
   try {
-    child = spawn(command, args, {
+    child = spawn(...shellSpawnArgs(command, args, shell), {
       cwd,
       shell,
       env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1", HARDKAS_ROOT: cwd },
@@ -305,7 +317,10 @@ function finish(job: Job, emitter: EventEmitter, code: number, errorText: string
   job.result = parseJsonLoose(job.stdout);
   if (errorText) {
     job.stderr += errorText;
-    job.events.push({ type: "error", data: errorText, at: job.endedAt });
+    const errorEvent: JobEvent = { type: "error", data: errorText, at: job.endedAt };
+    job.events.push(errorEvent);
+    // Live followers get it too (before, only late subscribers saw it in the replay): it says what failed.
+    emitter.emit("event", errorEvent);
   }
   const exitEvent: JobEvent = { type: "exit", data: String(code), at: job.endedAt };
   job.events.push(exitEvent);
@@ -410,6 +425,8 @@ export interface CreateProjectOptions {
   install?: boolean;
   frontend?: FrontendStackId;
   starterContract?: StarterContractSpec;
+  /** The user confirmed creating a missing parent folder (the wizard asks first; an agent never can). */
+  createParent?: boolean;
 }
 
 function runSubprocessToJob(
@@ -422,7 +439,7 @@ function runSubprocessToJob(
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(command, args, {
+      child = spawn(...shellSpawnArgs(command, args, shell), {
         cwd,
         shell,
         env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1", HARDKAS_ROOT: cwd },
@@ -455,11 +472,17 @@ export async function createProject(options: CreateProjectOptions): Promise<{ jo
     options.frontend && FRONTEND_STACKS.some((f) => f.id === options.frontend) ? options.frontend : "none";
   const shouldInstall = options.install !== false;
   const parent = path.resolve(options.parentDir);
-  // The wizard proposes ~/hardkas-projects/<name>: create that default folder on first use. Any other parent
-  // must exist, so a typo does not silently create folders elsewhere.
+  // The wizard proposes ~/hardkas-projects/<name>: create that default folder on first use. Any other missing
+  // parent is created only once the user confirmed it (createParent), so a typo never silently creates folders.
   if (!(await exists(parent))) {
-    if (path.resolve(parent) === path.join(os.homedir(), "hardkas-projects")) await fs.mkdir(parent, { recursive: true });
-    else throw new WorkspaceError(400, "NO_PARENT_FOLDER", `Parent folder does not exist: ${parent}`);
+    const isDefault = parent === path.join(os.homedir(), "hardkas-projects");
+    if (!isDefault && !options.createParent) {
+      throw new WorkspaceError(400, "NO_PARENT_FOLDER", `The folder ${parent} does not exist yet. Create it, or pick a folder that exists.`);
+    }
+    if (path.parse(parent).root === parent) throw new WorkspaceError(400, "NO_PARENT_FOLDER", `Refusing to create a drive root: ${parent}`);
+    await fs.mkdir(parent, { recursive: true });
+  } else if (!(await fs.stat(parent)).isDirectory()) {
+    throw new WorkspaceError(400, "NO_PARENT_FOLDER", `${parent} is a file, not a folder.`);
   }
   const dest = path.join(parent, options.name);
   if (await exists(dest)) throw new WorkspaceError(409, "ALREADY_EXISTS", `Destination already exists: ${dest}`);
@@ -512,7 +535,16 @@ export async function createProject(options: CreateProjectOptions): Promise<{ jo
         push
       );
       if (step1Code !== 0) {
-        finish(job, emitter, step1Code, `HardKas scaffold exited with code ${step1Code}`);
+        // The folder was made by this call a moment ago and holds at most a half-written scaffold: remove it, so
+        // retrying with the same name (after fixing the network, say) does not stop at "Destination already exists".
+        if (template.command === "init") await fs.rm(dest, { recursive: true, force: true }).catch(() => undefined);
+        const viaNpx = resolved.source === "npx";
+        finish(
+          job,
+          emitter,
+          step1Code,
+          `HardKas scaffold exited with code ${step1Code}${viaNpx ? ". This step downloads the HardKas CLI with npx: it needs internet access (and npm on the PATH) the first time" : ""}`
+        );
         return;
       }
       // The IDE made this folder from a HardKas template: it is trusted, so its CLI, scripts and tests may run.
@@ -545,6 +577,8 @@ export async function createProject(options: CreateProjectOptions): Promise<{ jo
         if (silvercCode !== 0) push("stderr", `  ! silverc was not installed (exit ${silvercCode}); install it later from the compiler panel.\n`);
       } else {
         push("stdout", `\n[step 3/4] Skipping root npm install (unchecked).\n`);
+        // Said here so the first failed Compile is not a surprise: the compiler comes with the install step.
+        push("stdout", `  • The SilverScript compiler (silverc) was not installed either: install it from Getting started or the compiler panel before compiling.\n`);
       }
 
       // Step 4: Install frontend dependencies in dapp/ if applicable
@@ -685,7 +719,7 @@ export async function checkSilverSource(options: SilverCheckOptions): Promise<Si
       let stdout = "";
       let stderr = "";
       let settled = false;
-      const child = spawn(resolved.command, cliArgs, {
+      const child = spawn(...shellSpawnArgs(resolved.command, cliArgs, resolved.shell), {
         cwd,
         shell: resolved.shell,
         env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1", HARDKAS_ROOT: cwd },

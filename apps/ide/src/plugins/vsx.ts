@@ -2,6 +2,7 @@ import type * as Monaco from "monaco-editor";
 import { api } from "@/api/client";
 import { applyThemeToIde, clearGrammarSources, defineVsTheme, registerGrammarSource, registerSnippets, unregisterSnippets, unwireAllGrammars, wireGrammar } from "@/editor/textmate";
 import { Plugin } from "@/engine/engine";
+import { useIde } from "@/store/ide";
 import { themeId, useVsx, type InstalledVsx, type VsxSearchHit } from "@/store/vsx";
 import type { ConsolePlugin } from "./console";
 import type { EditorPlugin } from "./editor";
@@ -25,7 +26,9 @@ export class VsxPlugin extends Plugin {
   }
 
   onActivation(): void {
-    void this.refresh().then(() => this.applyAll());
+    void this.refresh()
+      .then(() => this.applyAll())
+      .catch((e: unknown) => useIde.getState().log("warn", `VS Code extensions were not loaded: ${e instanceof Error ? e.message : String(e)}`));
     this.offs.push(this.on("editor", "editorMounted", () => void this.applyAll()));
   }
 

@@ -110,10 +110,21 @@ export type Dock = "left" | "leftBottom" | "right" | "main";
 const DOCKS_KEY = "hardkas-ide.docks.v2";
 const HIDDEN_PANELS_KEY = "hardkas-ide.hidden-panels";
 /**
- * Out-of-the-box placement: Deploy & Run opens as a wide tab in the editor area, and Assistant opens in
- * full-height left sidebar (or pops out to a center tab / separate window) instead of squeezing below Outline.
+ * Out-of-the-box placement: Deploy & Run opens as a wide tab in the editor area, and the Assistant (the agent) takes
+ * the right half of the window, so the app opens split in two: the IDE on the left, the agent on the right. The
+ * user can dock it anywhere else (left, a center tab, its own window) and that choice is remembered.
  */
-const DEFAULT_DOCKS: Record<string, Dock> = { deployRun: "main" };
+const DEFAULT_DOCKS: Record<string, Dock> = { deployRun: "main", assistant: "right" };
+
+/** Width of the agent's half of the window, as a percentage of the workbench's panels: 40 % on a small screen. */
+export function agentHalfPercent(width = typeof window === "undefined" ? 1600 : window.innerWidth): number {
+  return width >= 1280 ? 50 : 40;
+}
+
+/** With the agent in the right half, the Outline starts closed so that half is the agent's alone (one click opens it). */
+export function defaultOutlineOpen(docks: Record<string, Dock>): boolean {
+  return docks.assistant !== "right";
+}
 
 function loadDocks(): Record<string, Dock> {
   try {
@@ -136,9 +147,13 @@ function loadHiddenPanels(): Record<string, boolean> {
   }
 }
 
+/** Panels hidden only while they are open in a window of their own (the agent popped out): not remembered. */
+const inOwnWindow = new Set<string>();
+
 function saveHiddenPanels(hidden: Record<string, boolean>): void {
   try {
-    localStorage.setItem(HIDDEN_PANELS_KEY, JSON.stringify(hidden));
+    const kept = Object.fromEntries(Object.entries(hidden).filter(([name]) => !inOwnWindow.has(name)));
+    localStorage.setItem(HIDDEN_PANELS_KEY, JSON.stringify(kept));
   } catch {
     // ignore
   }
@@ -181,7 +196,8 @@ interface IdeState {
   setDock(pluginName: string, dock: Dock): void;
   /** Panels docked in secondary slots (right / leftBottom) that the user explicitly hid. */
   hiddenPanels: Record<string, boolean>;
-  setPanelHidden(pluginName: string, hidden: boolean): void;
+  /** `inItsOwnWindow`: hidden because it is open in a window of its own, which a restart does not remember. */
+  setPanelHidden(pluginName: string, hidden: boolean, inItsOwnWindow?: boolean): void;
   togglePanelHidden(pluginName: string): void;
 
   setWorkspace(ws: WorkspaceInfo | null): void;
@@ -197,7 +213,7 @@ interface IdeState {
   /** Opens (or focuses) a main-panel plugin view as a tab. */
   openView(pluginName: string, title: string): void;
   setActiveSidePlugin(name: string): void;
-  /** Puts every panel back where it starts (Assistant on the right, the rest on the left) and shows outline and console. */
+  /** Puts every panel back where it starts (the Assistant in the right half, the rest on the left) and shows the console. */
   resetLayout(): void;
   /** Shows a plugin wherever it is docked (left column, stacked, right column or editor tab). */
   revealPlugin(name: string, title?: string): void;
@@ -271,12 +287,14 @@ export const useIde = create<IdeState>((set, get) => ({
   target: loadTarget(),
   journal: [],
   terminalOpen: true,
-  outlineOpen: true,
+  outlineOpen: defaultOutlineOpen(loadDocks()),
   statusMessage: "",
   docks: loadDocks(),
   hiddenPanels: loadHiddenPanels(),
-  setPanelHidden: (pluginName, hidden) =>
+  setPanelHidden: (pluginName, hidden, inItsOwnWindow = false) =>
     set((s) => {
+      if (hidden && inItsOwnWindow) inOwnWindow.add(pluginName);
+      else inOwnWindow.delete(pluginName);
       const hiddenPanels = { ...s.hiddenPanels };
       if (hidden) hiddenPanels[pluginName] = true;
       else delete hiddenPanels[pluginName];
@@ -327,7 +345,7 @@ export const useIde = create<IdeState>((set, get) => ({
       openFiles: s.openFiles.filter((f) => f.kind !== "view"),
       activeFile: s.activeFile?.startsWith(VIEW_PREFIX) ? (s.openFiles.find((f) => f.kind !== "view")?.path ?? null) : s.activeFile,
       activeSidePlugin: "files",
-      outlineOpen: true,
+      outlineOpen: defaultOutlineOpen(DEFAULT_DOCKS),
       terminalOpen: true,
       sidebarOpen: true
     }));

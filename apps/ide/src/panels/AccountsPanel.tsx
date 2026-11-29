@@ -20,7 +20,8 @@ export function AccountsPanel() {
   const node = useEnv((s) => s.node);
   const nodeBusy = useEnv((s) => s.nodeBusy);
   const target = useIde((s) => s.target);
-  const isNodeDown = target === "localnet" && (!node?.running || !node?.rpcReady);
+  // Only once the node's status is known: before that, "stopped" plus a Start button would be a guess.
+  const isNodeDown = target === "localnet" && node !== null && (!node.running || !node.rpcReady);
   const [newName, setNewName] = useState("");
   const [creating, setCreating] = useState(false);
   const [fundingAll, setFundingAll] = useState(false);
@@ -210,7 +211,10 @@ function AccountItem({ account, busy, env, say }: { account: AccountInfo; busy: 
   };
 
   const copyPublic = async () => {
-    await copyText(account.address);
+    if (!(await copyText(account.address))) {
+      say(`Could not copy: the browser refused the clipboard. The address is ${account.address}`, true);
+      return;
+    }
     flash("pub");
     say(`Public address of ${account.name} copied`);
   };
@@ -272,15 +276,21 @@ function AccountItem({ account, busy, env, say }: { account: AccountInfo; busy: 
       <CopyField label="Public key (address)" value={account.address} onCopy={() => void copyPublic()} copied={copied === "pub"} />
 
       <div className="space-y-0.5">
-        <div className="text-[12px] uppercase tracking-wide text-fg-muted flex items-center justify-between">
-          <span className="flex items-center gap-1">
+        {/* The label and where the key lives, kept apart: a badge, never run into the label in a narrow column. */}
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <span className="flex items-center gap-1 shrink-0 text-[12px] uppercase tracking-wide text-fg-muted">
             <KeyRound size={10} /> Private key
           </span>
-          {account.keystore === "dev-keystore" && (
-            <span className="text-[12px] text-accent/80 font-mono">dev keystore (KasWare)</span>
-          )}
-          {account.keystore === "plain" && (
-            <span className="text-[12px] text-ok/80 font-mono">dev plaintext (KasWare)</span>
+          {(account.keystore === "dev-keystore" || account.keystore === "plain") && (
+            <span
+              className={clsx(
+                "min-w-0 truncate rounded border px-1.5 py-px text-[10.5px] leading-4",
+                account.keystore === "plain" ? "border-ok/30 text-ok/80" : "border-accent/30 text-accent/80"
+              )}
+              title={account.keystore === "plain" ? "Dev account with a plaintext key: importable into KasWare" : "Dev keystore: importable into KasWare"}
+            >
+              {account.keystore === "plain" ? "Dev plaintext" : "Dev keystore"} · KasWare
+            </span>
           )}
         </div>
         {account.hasPlainKey ? (

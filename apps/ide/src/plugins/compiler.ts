@@ -226,7 +226,11 @@ export class CompilerPlugin extends Plugin {
 
   async compileCurrent(options?: { args?: string }): Promise<CompilationResult | null> {
     const current = useIde.getState().activeFile;
-    if (!current) return null;
+    // The palette lists "Compile" whatever is open: say why nothing happens instead of doing nothing.
+    if (!current || !/\.sil$/i.test(current)) {
+      useIde.getState().setStatus(current ? `${current.split("/").pop()} is not a SilverScript file: open a .sil contract to compile it.` : "Open a .sil contract to compile it.");
+      return null;
+    }
     await this.call("fileManager", "saveFile", current);
     return this.compile(current, options);
   }

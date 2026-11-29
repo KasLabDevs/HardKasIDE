@@ -4,6 +4,7 @@ import clsx from "clsx";
 import { useEnv, formatKas, type AccountInfo } from "@/store/env";
 import { useIde } from "@/store/ide";
 import { useEngine } from "@/engine/context";
+import { copyText } from "@/utils/clipboard";
 
 export function formatCompactKas(sompi: string | null): string {
   if (sompi === null) return "…";
@@ -112,17 +113,19 @@ export function EnvAccountsTrigger() {
   const summary = summarizeAccountsBar(accounts);
 
   const copyAddress = async (addr: string) => {
-    try {
-      await navigator.clipboard.writeText(addr);
-      setCopiedAddr(addr);
-      setTimeout(() => setCopiedAddr((cur) => (cur === addr ? null : cur)), 1400);
-    } catch {
-      // Clipboard unavailable in insecure context.
+    // copyText falls back to execCommand where the Clipboard API is refused (an http page on a LAN address).
+    if (!(await copyText(addr))) {
+      useIde.getState().setStatus("Could not copy the address: the browser refused the clipboard.");
+      return;
     }
+    setCopiedAddr(addr);
+    setTimeout(() => setCopiedAddr((cur) => (cur === addr ? null : cur)), 1400);
   };
 
   const refreshBalances = () => {
-    void engine.call("environment", "refresh").catch(() => undefined);
+    void engine.call("environment", "refresh").catch((e: unknown) => {
+      useIde.getState().setStatus(`Could not refresh the balances: ${e instanceof Error ? e.message : String(e)}`);
+    });
   };
 
   return (

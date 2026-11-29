@@ -165,7 +165,12 @@ export async function openWorkspace(dir: string, options: OpenOptions = {}): Pro
   const resolved = path.resolve(dir);
   const stat = await fs.stat(resolved).catch(() => null);
   if (!stat || !stat.isDirectory()) {
-    throw new WorkspaceError(400, "NOT_A_DIRECTORY", `Not a directory: ${path.basename(resolved) || resolved}`);
+    const name = path.basename(resolved) || resolved;
+    throw new WorkspaceError(
+      400,
+      "NOT_A_DIRECTORY",
+      stat ? `${name} is a file, not a folder. Open the folder that contains it.` : `There is no folder called ${name} at that path. Check the path, or create the project with New project….`
+    );
   }
   // The real path: a junction or symlink to another place opens that place, so every check sees where files really are.
   const real = await fs.realpath(resolved);

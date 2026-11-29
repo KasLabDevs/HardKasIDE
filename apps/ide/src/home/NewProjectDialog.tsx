@@ -1,13 +1,15 @@
 import clsx from "clsx";
-import { Check, CheckCircle2, Circle, HelpCircle, Loader2, Search, Sparkles, X } from "lucide-react";
+import { Check, CheckCircle2, Circle, FolderPlus, HelpCircle, Loader2, Search, Sparkles, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, IdeApiError, type FrontendStackOption, type WorkspaceInfo } from "@/api/client";
+import { SILVER_TOOLCHAIN } from "@/utils/silverInspector";
 import {
   DEFAULT_FRONTENDS,
   STARTER_CONTRACTS,
   WIZARD_STEPS,
   filterBlueprints,
   joinPath,
+  lastErrorLine,
   nextWizardStep,
   prevWizardStep,
   type StarterKind,
@@ -57,6 +59,7 @@ export function NewProjectDialog({ defaultParent, onClose, onCreated }: Props) {
   const [currentStep, setCurrentStep] = useState<number>(1);
   const [phase, setPhase] = useState<"form" | "running" | "done" | "failed">("form");
   const [error, setError] = useState<string | null>(null);
+  const [missingParent, setMissingParent] = useState<string | null>(null);
   const logRef = useRef<HTMLPreElement>(null);
 
   useEffect(() => {
@@ -115,16 +118,19 @@ export function NewProjectDialog({ defaultParent, onClose, onCreated }: Props) {
     }
   ];
 
-  const create = async () => {
+  const create = async (opts?: { createParent?: boolean }) => {
     setPhase("running");
     setCurrentStep(1);
     setError(null);
+    setMissingParent(null);
     setLog([]);
+    const lines: string[] = [];
     try {
       const { job, dest } = await api.project.create({
         template: "init",
         name: name.trim(),
         parentDir: effectiveParent.trim(),
+        createParent: opts?.createParent === true,
         install,
         frontend: effectiveFrontend,
         starterContract: {
@@ -145,11 +151,14 @@ export function NewProjectDialog({ defaultParent, onClose, onCreated }: Props) {
         if (stepMatch) {
           setCurrentStep(Number(stepMatch[1]));
         }
+        lines.push(text);
         setLog((l) => [...l, text]);
       });
       if (done.status !== "succeeded") {
         setPhase("failed");
-        setError(`Project creation exited with code ${done.exitCode}. Check the console log below for details.`);
+        // Lead with what the CLI said went wrong: the exit code alone tells nobody what to fix.
+        const cause = lastErrorLine(lines);
+        setError(`Project creation failed${cause ? `: ${cause}` : ` (exit code ${done.exitCode})`}. The full log is above; fix it and go back to the wizard, or pick another name or location.`);
         return;
       }
       setCurrentStep(5);
@@ -159,6 +168,8 @@ export function NewProjectDialog({ defaultParent, onClose, onCreated }: Props) {
     } catch (e) {
       setPhase("failed");
       setError(e instanceof IdeApiError ? e.message : String(e));
+      // A location that does not exist yet is the common first-run stumble: offer to create it (the user decides).
+      if (e instanceof IdeApiError && e.code === "NO_PARENT_FOLDER" && /does not exist/i.test(e.message)) setMissingParent(effectiveParent.trim());
     }
   };
 
@@ -169,8 +180,20 @@ export function NewProjectDialog({ defaultParent, onClose, onCreated }: Props) {
   };
 
   const progressPercent = phase === "done" ? 100 : Math.min(95, Math.max(12, Math.round(((currentStep - 0.5) / 4) * 100)));
-  const hasBaseInfo = Boolean(name.trim() && effectiveParent.trim());
+  // The server accepts the same characters (runner.ts createProject): say so before Finish, not after.
+  const nameProblem = name.trim() && !/^[A-Za-z0-9._-]+$/.test(name.trim()) ? "Project name: letters, digits, dot, dash or underscore only (no spaces)." : null;
+  const hasBaseInfo = Boolean(name.trim() && effectiveParent.trim()) && !nameProblem;
   const canFinish = hasBaseInfo && (effectiveStarterKind === "none" || Boolean(className.trim()));
+  /** Why Next / Finish are greyed out, shown in the subtitle and on the buttons. */
+  const blockReason = !name.trim()
+    ? "Enter a project name to continue."
+    : nameProblem
+      ? nameProblem
+      : !effectiveParent.trim()
+        ? "Choose the folder to create the project in (Location) to continue."
+        : wizardPage >= 2 && effectiveStarterKind !== "none" && !className.trim()
+          ? "Enter a contract name to continue."
+          : null;
   const canGoNext = wizardPage === 1 ? hasBaseInfo : wizardPage === 2 ? canFinish : false;
   const finishIsPrimary = wizardPage === 3 || (wizardPage === 1 && minimalMode);
 
@@ -222,13 +245,13 @@ export function NewProjectDialog({ defaultParent, onClose, onCreated }: Props) {
                     ? "Project Ready"
                     : phase === "failed"
                       ? "Project Creation Failed"
-                      : "Installing Dependencies & Building Workspace"}
+                      : install
+                        ? "Installing Dependencies & Building Workspace"
+                        : "Creating the Project"}
               </h2>
-              <p className="text-[12px] text-fg-muted">
+              <p className={clsx("text-[12px]", phase === "form" && blockReason && name.trim() ? "text-warn" : "text-fg-muted")}>
                 {phase === "form"
-                  ? !name.trim()
-                    ? "Enter a project name to continue."
-                    : currentStepMeta.subtitle
+                  ? blockReason ?? currentStepMeta.subtitle
                   : phase === "running"
                     ? `Configuring ${name.trim()}… Wait until all steps complete.`
                     : phase === "done"
@@ -293,6 +316,7 @@ export function NewProjectDialog({ defaultParent, onClose, onCreated }: Props) {
                         onChange={(e) => setName(e.target.value)}
                         placeholder="my-hardkas-app"
                         autoFocus
+                        aria-invalid={nameProblem ? true : undefined}
                       />
                     </div>
 
@@ -356,11 +380,13 @@ export function NewProjectDialog({ defaultParent, onClose, onCreated }: Props) {
                     <div>
                       <div className="font-medium text-fg">SilverScript compiler</div>
                       <div className="text-[11.5px] text-fg-muted">
-                        Pinned by HardKas and verified by digest automatically during setup.
+                        {install
+                          ? "Pinned by HardKas, downloaded and verified by digest during setup."
+                          : "Pinned by HardKas. With npm install unchecked it is not downloaded now: install it later from Getting started or the compiler panel."}
                       </div>
                     </div>
                     <span className="shrink-0 text-[11.5px] font-mono text-accent bg-accent/10 border border-accent/30 px-2 py-0.5 rounded">
-                      silverc v1.0.0 · pragma ^0.1.0
+                      silverc v{SILVER_TOOLCHAIN.silvercVersion} · pragma {SILVER_TOOLCHAIN.supportedPragma}
                     </span>
                   </div>
                 </div>
@@ -641,7 +667,7 @@ export function NewProjectDialog({ defaultParent, onClose, onCreated }: Props) {
                   )}
                   {wizardPage === 3 && (
                     <div>
-                      <b>Full-stack Web dApp</b> scaffolds a frontend project under <code>dapp/</code> connected to KasWare Wallet and HardKas. Uncheck <code>npm install</code> for instant offline scaffolding.
+                      <b>Full-stack Web dApp</b> scaffolds a frontend project under <code>dapp/</code> connected to KasWare Wallet and HardKas. Unchecking <code>npm install</code> skips the dependency downloads (faster); the first step still fetches the HardKas CLI with npx, so it needs internet the first time.
                     </div>
                   )}
                 </div>
@@ -678,6 +704,7 @@ export function NewProjectDialog({ defaultParent, onClose, onCreated }: Props) {
                 <button
                   type="button"
                   disabled={!canGoNext}
+                  title={!canGoNext && blockReason ? blockReason : undefined}
                   onClick={() => setWizardPage(nextWizardStep(wizardPage, minimalMode))}
                   className={clsx(
                     finishIsPrimary ? "btn-ghost border border-border" : "btn-primary font-semibold",
@@ -689,6 +716,7 @@ export function NewProjectDialog({ defaultParent, onClose, onCreated }: Props) {
                 <button
                   type="button"
                   disabled={!canFinish}
+                  title={!canFinish && blockReason ? blockReason : undefined}
                   onClick={() => void create()}
                   className={clsx(
                     finishIsPrimary ? "btn-primary font-semibold" : "btn-ghost border border-border",
@@ -721,10 +749,12 @@ export function NewProjectDialog({ defaultParent, onClose, onCreated }: Props) {
                   {phase === "running" && <Loader2 size={14} className="animate-spin shrink-0" />}
                   {phase === "done" && <CheckCircle2 size={14} className="shrink-0" />}
                   {phase === "done"
-                    ? "Dependencies installed! Opening project in HardKas IDE…"
+                    ? install
+                      ? "Dependencies installed! Opening project in HardKas IDE…"
+                      : "Project created! Opening it in HardKas IDE…"
                     : phase === "failed"
                       ? "Project setup encountered an error"
-                      : `Step ${Math.min(currentStep, 4)} of 4 — Installing dependencies and configuring workspace…`}
+                      : `Step ${Math.min(currentStep, 4)} of 4 — ${install ? "Installing dependencies and configuring workspace" : "Creating the project"}…`}
                 </span>
                 <span className="font-mono text-fg-muted tabular-nums">{progressPercent}%</span>
               </div>
@@ -738,6 +768,25 @@ export function NewProjectDialog({ defaultParent, onClose, onCreated }: Props) {
                 />
               </div>
             </div>
+
+            {/* What went wrong and what to do come first: the steps and the log below are the detail. */}
+            {error && (
+              <div className="rounded border border-error/40 bg-error/10 p-3 space-y-2">
+                <div role="alert" className="text-error break-words">
+                  {error}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {missingParent && (
+                    <button type="button" className="btn-primary px-3 py-1" onClick={() => void create({ createParent: true })} title={missingParent}>
+                      <FolderPlus size={13} /> Create this folder and continue
+                    </button>
+                  )}
+                  <button type="button" className="btn-ghost border border-border px-3 py-1" onClick={() => setPhase("form")}>
+                    &lt; Back to Wizard
+                  </button>
+                </div>
+              </div>
+            )}
 
             <ul className="space-y-1.5">
               {steps.map((s) => {
@@ -770,7 +819,7 @@ export function NewProjectDialog({ defaultParent, onClose, onCreated }: Props) {
 
             <div>
               <div className="label mb-1 flex items-center justify-between">
-                <span>Live Installation Console (npm install / hardkas init)</span>
+                <span>{install ? "Live Installation Console (npm install / hardkas init)" : "Live Console (hardkas init)"}</span>
                 <span className="font-mono text-[12px] text-fg-muted">{fullLocation}</span>
               </div>
               <pre
@@ -780,17 +829,6 @@ export function NewProjectDialog({ defaultParent, onClose, onCreated }: Props) {
                 {log.join("\n")}
               </pre>
             </div>
-
-            {error && (
-              <div className="flex items-center justify-between gap-3 pt-1">
-                <div role="alert" className="text-error break-words flex-1">
-                  {error}
-                </div>
-                <button type="button" className="btn-ghost border border-border px-3 py-1 shrink-0" onClick={() => setPhase("form")}>
-                  &lt; Back to Wizard
-                </button>
-              </div>
-            )}
           </div>
         )}
       </div>

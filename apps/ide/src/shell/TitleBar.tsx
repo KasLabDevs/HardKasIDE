@@ -53,6 +53,7 @@ import { HardKasMark } from "./Logo";
 import { SEARCH_MAX_REM, computeSearchBarFrame } from "./titleBarLayout";
 import { UpdateButton } from "./UpdateButton";
 import { WindowControls, isDesktopApp } from "./WindowControls";
+import { SILVER_TOOLCHAIN } from "@/utils/silverInspector";
 
 type Entry =
   | { type: "item"; label: string; keys?: string; icon?: React.ReactNode; run: () => unknown; disabled?: boolean; checked?: boolean }
@@ -126,7 +127,14 @@ export function TitleBar({ onHome, mainRef }: Props) {
   }, [workspace?.root]);
 
   const switchWorkspaceTo = async (path: string) => {
-    const ws = await api.workspace.open(path);
+    let ws;
+    try {
+      ws = await api.workspace.open(path);
+    } catch (e) {
+      // A recent project that was moved or deleted: say so (the menu item used to do nothing).
+      useIde.getState().setStatus(`Could not open ${path}: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
     useIde.getState().setWorkspace(ws);
     await engine.call("fileManager", "refresh").catch(() => undefined);
     useIde.getState().setStatus(`Switched workspace to ${ws.name ?? path}`);
@@ -904,7 +912,7 @@ function PropertiesDialog({ onClose }: { onClose: () => void }) {
               <span className="text-fg-muted">HardKas CLI:</span>
               <span className="col-span-2 text-fg">{cli?.version ?? "0.13.0-rc.3"}</span>
               <span className="text-fg-muted">SilverScript:</span>
-              <span className="col-span-2 text-fg">silverc v1.0.0 · pragma ^0.1.0 · TX v1</span>
+              <span className="col-span-2 text-fg">silverc v{SILVER_TOOLCHAIN.silvercVersion} · pragma {SILVER_TOOLCHAIN.supportedPragma} · TX v1</span>
             </div>
           </fieldset>
         </div>

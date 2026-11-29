@@ -20,6 +20,7 @@ import { StoreError } from "./store.js";
 import { getCliCatalog } from "./cliCatalog.js";
 import { ensureHardkasConfig, FRONTEND_STACKS, type FrontendStackId, type StarterContractSpec } from "./frontendScaffold.js";
 import { checkSilverSource, cliInfo, createProject, getJob, killJob, listJobs, PROJECT_TEMPLATES, startJob, subscribe, waitForJob } from "./runner.js";
+import { refreshProcessPath } from "./pathEnv.js";
 import { checkUpdates } from "./updates.js";
 import { discoverWorkspaceScripts } from "./scripts.js";
 import { closeTerminal, defaultShell, listTerminals, openScriptTerminal, openTerminal, stopTerminal } from "./terminal.js";
@@ -343,6 +344,7 @@ app.post("/api/project/create", async (c) => {
     install?: boolean;
     frontend?: FrontendStackId;
     starterContract?: StarterContractSpec;
+    createParent?: boolean;
   };
   if (!body.name || !body.parentDir) {
     return c.json({ ok: false, code: "BAD_REQUEST", message: "name and parentDir are required" }, 400);
@@ -353,7 +355,9 @@ app.post("/api/project/create", async (c) => {
     parentDir: body.parentDir,
     install: body.install,
     frontend: body.frontend,
-    starterContract: body.starterContract
+    starterContract: body.starterContract,
+    // Creating folders outside the default one is the user's call, confirmed in the wizard: never an agent's.
+    createParent: body.createParent === true && !fromAgent(c)
   });
   return c.json({ ok: true, job: summarize(job), dest });
 });
@@ -976,6 +980,8 @@ app.post("/api/store/sql", async (c) => {
 const NODE_REQUIRED = "24.22.1";
 
 app.get("/api/system", async (c) => {
+  // "Check again" after installing Node or Docker must find them without restarting the app.
+  await refreshProcessPath();
   const { execFile } = await import("node:child_process");
   const run = (cmd: string, args: string[]) =>
     new Promise<{ ok: boolean; out: string; err: string }>((resolve) => {
@@ -1152,6 +1158,8 @@ app.get("*", async (c) => {
 // ---------------------------------------------------------------- boot
 
 async function main() {
+  // A Finder-launched macOS app (and a desktop app started before Node was installed) has a short or stale PATH.
+  await refreshProcessPath();
   const argv = process.argv.slice(2);
   const wsIndex = argv.indexOf("--workspace");
   const initial = wsIndex >= 0 ? argv[wsIndex + 1] : process.env.HARDKAS_IDE_WORKSPACE;

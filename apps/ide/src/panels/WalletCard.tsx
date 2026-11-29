@@ -60,9 +60,9 @@ export function WalletCard() {
   ];
 
   const copy = async (key: string, text: string) => {
-    await copyText(text);
-    setCopiedKey(key);
-    setMsg(`Copied ${key}`);
+    const ok = await copyText(text);
+    setCopiedKey(ok ? key : null);
+    setMsg(ok ? `Copied ${key}` : `Could not copy ${key}: the browser refused the clipboard`);
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     copyTimerRef.current = setTimeout(() => {
       setCopiedKey((k) => (k === key ? null : k));

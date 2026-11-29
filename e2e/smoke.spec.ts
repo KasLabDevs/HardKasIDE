@@ -69,6 +69,25 @@ test("the command palette lists the new commands", async ({ page }) => {
   await page.keyboard.press("Escape");
 });
 
+test("opening a folder that does not exist says so in plain words", async ({ page }) => {
+  await page.goto("/");
+  await page.locator("#home-open-folder-input").fill(path.join(E2E_DIR, "projects", "nope-not-here"));
+  await page.getByRole("button", { name: "Open", exact: true }).click();
+  await expect(page.getByText(/There is no folder called nope-not-here/)).toBeVisible();
+});
+
+test("the new-project wizard explains why it cannot continue", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: /New project/ }).click();
+  const name = page.locator("#wizard-project-name");
+  await name.fill("My App");
+  await expect(page.getByText(/letters, digits, dot, dash or underscore only/).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Finish" })).toBeDisabled();
+  await name.fill("my-app");
+  await expect(page.getByRole("button", { name: "Finish" })).toBeEnabled();
+  await page.getByRole("button", { name: "Cancel" }).click();
+});
+
 test("the server reports a clear error for an unknown API route", async ({ request }) => {
   const res = await request.get("/api/does-not-exist");
   expect(res.status()).toBe(404);

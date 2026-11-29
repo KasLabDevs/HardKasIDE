@@ -38,6 +38,9 @@ export function WindowControls() {
   const act = (fn: (w: AppWindow) => Promise<void>) => () => void appWindow().then(fn);
   const base = "w-10 h-8 grid place-items-center text-fg-muted hover:text-fg cursor-pointer transition-colors";
 
+  // close() raises Tauri's close-requested event like Alt+F4 does: installDesktopCloseGuard asks about unsaved edits there.
+  const closeWindow = () => appWindow().then((w) => w.close());
+
   return (
     <div className="flex items-stretch -mr-2 ml-1" role="group" aria-label="Window controls">
       <button type="button" className={`${base} hover:bg-bg-hover`} onClick={act((w) => w.minimize())} aria-label="Minimize" title="Minimize">
@@ -46,7 +49,7 @@ export function WindowControls() {
       <button type="button" className={`${base} hover:bg-bg-hover`} onClick={act((w) => w.toggleMaximize())} aria-label={maximized ? "Restore" : "Maximize"} title={maximized ? "Restore" : "Maximize"}>
         {maximized ? <Copy size={12} /> : <Square size={12} />}
       </button>
-      <button type="button" className={`${base} hover:bg-error hover:text-white`} onClick={act((w) => w.close())} aria-label="Close" title="Close">
+      <button type="button" className={`${base} hover:bg-error hover:text-white`} onClick={() => void closeWindow()} aria-label="Close" title="Close">
         <X size={15} />
       </button>
     </div>

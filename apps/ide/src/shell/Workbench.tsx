@@ -1,6 +1,6 @@
 import { useRef } from "react";
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
-import { useIde } from "@/store/ide";
+import { agentHalfPercent, useIde } from "@/store/ide";
 import { BottomPanel } from "./BottomPanel";
 import { CommandPalette } from "./CommandPalette";
 import { NewArtifactDialog } from "./NewArtifactDialog";
@@ -41,6 +41,9 @@ export function Workbench({ onHome }: Props) {
   const rightDocked = engine.listByLocation("sidePanel").some((p) => docks[p.profile.name] === "right" && !hiddenPanels[p.profile.name]);
   const showRight = outlineOpen || rightDocked;
   const defaultSideWidth = defaultPanelPercent(298, 22, 13, 28);
+  // The agent docked on the right gets half the window (IDE | agent); on a small screen 40 %, so the editor keeps room.
+  const agentRight = docks.assistant === "right" && !hiddenPanels.assistant;
+  const rightSize = agentRight ? agentHalfPercent() : defaultSideWidth;
 
   return (
     <div className="h-full flex flex-col bg-bg-panel">
@@ -57,7 +60,7 @@ export function Workbench({ onHome }: Props) {
                 <PanelResizeHandle className="ide-split-h" />
               </>
             )}
-            <Panel id="main" order={2} minSize={30}>
+            <Panel id="main" order={2} minSize={20}>
               <div ref={mainRef} className="h-full flex flex-col min-w-0">
                 <TrustBanner />
                 <NodeOpBanner />
@@ -81,7 +84,8 @@ export function Workbench({ onHome }: Props) {
             {showRight && (
               <>
                 <PanelResizeHandle className="ide-split-h" />
-                <Panel id="right" order={3} defaultSize={defaultSideWidth} minSize={12} maxSize={38}>
+                {/* The key remounts the column when the agent arrives or leaves, so it takes its own default width. */}
+                <Panel key={agentRight ? "right-agent" : "right"} id="right" order={3} defaultSize={rightSize} minSize={12} maxSize={agentRight ? 70 : 38}>
                   <RightDock />
                 </Panel>
               </>

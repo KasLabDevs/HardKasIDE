@@ -3,7 +3,7 @@ import { api } from "@/api/client";
 import { Plugin } from "@/engine/engine";
 import { AssistantPanel } from "@/panels/AssistantPanel";
 import type { ConsolePlugin } from "@/plugins/console";
-import { useAssistant } from "@/store/assistant";
+import { BOOK_KEY, useAssistant } from "@/store/assistant";
 import { envOf, languageForPath, useIde } from "@/store/ide";
 
 const SENSITIVE = /(accounts\.real\.json|dev-server-token|dev-accounts|\.env($|\.)|keystore|\.pem$)/i;
@@ -54,13 +54,33 @@ export class AssistantPlugin extends Plugin {
   }
 
   async onActivation(): Promise<void> {
+    // Each project has its own conversations: follow the open project, also when it is switched in place.
+    useAssistant.getState().setProject(useIde.getState().workspace?.root ?? null);
+    this.offWorkspace = useIde.subscribe((s, prev) => {
+      const root = s.workspace?.root ?? null;
+      if (root === (prev.workspace?.root ?? null)) return;
+      this.abort?.abort();
+      useAssistant.getState().setProject(root);
+    });
+    // The agent popped out into its own window saves there: show its conversations here too.
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === BOOK_KEY) useAssistant.getState().syncFromStorage();
+    };
+    window.addEventListener("storage", onStorage);
+    this.offStorage = () => window.removeEventListener("storage", onStorage);
     // Load persisted config/auth asynchronously so plugin activation never delays IDE first paint.
     void this.refreshConfig();
   }
 
   onDeactivation(): void {
     this.abort?.abort();
+    this.offWorkspace?.();
+    this.offStorage?.();
+    this.offWorkspace = this.offStorage = undefined;
   }
+
+  private offWorkspace?: () => void;
+  private offStorage?: () => void;
 
   open(): void {
     useIde.getState().revealPlugin("assistant", "Assistant");

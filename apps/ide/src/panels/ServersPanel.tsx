@@ -136,10 +136,10 @@ export function ServersPanel() {
             </div>
           )}
           <div className="grid grid-cols-3 gap-1">
-            <button type="button" className="btn-ghost justify-center" disabled={nodeBusy !== null || node?.running === true || dockerMissing} onClick={() => void env.startNode()} title={dockerMissing ? "Docker is required" : "hardkas localnet start --toccata"}>
+            <button type="button" className="btn-ghost justify-center" disabled={nodeBusy !== null || node?.running === true || dockerMissing} onClick={() => void env.startNode()} title={dockerMissing ? "Docker is required" : node?.running ? "The node is already running" : nodeBusy ? "Another node operation is running" : "hardkas localnet start --toccata"}>
               <Play size={12} /> {nodeBusy === "start" ? "…" : "Start"}
             </button>
-            <button type="button" className="btn-ghost justify-center" disabled={nodeBusy !== null || node?.running === false} onClick={() => void env.stopNode()} title="hardkas localnet stop">
+            <button type="button" className="btn-ghost justify-center" disabled={nodeBusy !== null || node?.running === false} onClick={() => void env.stopNode()} title={node?.running === false ? "The node is already stopped" : nodeBusy ? "Another node operation is running" : "hardkas localnet stop"}>
               <Square size={12} /> {nodeBusy === "stop" ? "…" : "Stop"}
             </button>
             <button type="button" className="btn-ghost justify-center" disabled={nodeBusy !== null} onClick={() => void env.restartNode()} title="stop, then start">
@@ -153,7 +153,7 @@ export function ServersPanel() {
             onClick={async () => {
               if (await confirmDialog("Reset the local node from scratch?\n\nThis stops the node and miner, DELETES the whole local chain (deployed contracts and previous history disappear), then recreates and seeds the dev accounts (100 KAS each from localnet Treasury, waiting for confirmed balances). Account keys are not deleted: the simnet dev keystores (.hardkas/dev-accounts) are moved to .hardkas/backups/reset-<time>/, and .hardkas/accounts.real.json stays where it is (a copy goes to the same backup), so testnet accounts keep working. Artifacts and your files are kept.", { title: "Reset local node", confirmLabel: "Reset from scratch", danger: true })) void env.resetNode();
             }}
-            title="hardkas localnet stop → hardkas localnet reset --yes → hardkas localnet start"
+            title={dockerMissing ? "Docker is required" : nodeBusy ? "Another node operation is running" : "hardkas localnet stop → hardkas localnet reset --yes → hardkas localnet start"}
           >
             <Eraser size={12} /> {nodeBusy === "reset" ? "Resetting…" : "Reset from scratch…"}
           </button>

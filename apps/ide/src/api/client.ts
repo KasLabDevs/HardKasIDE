@@ -523,6 +523,8 @@ export const api = {
         className?: string;
         fanout?: number;
       };
+      /** The user confirmed creating a missing location folder. */
+      createParent?: boolean;
     }) => request<{ job: JobSummary; dest: string }>("/api/project/create", { method: "POST", body: JSON.stringify(body) })
   },
   store: {

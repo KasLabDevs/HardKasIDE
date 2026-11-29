@@ -271,7 +271,11 @@ export class EnvironmentPlugin extends Plugin {
   /** Executes the steps in order, publishing progress; the Accounts/Servers/Deploy views lock while it runs. */
   private async runOp(kind: NodeOp["kind"], title: string, steps: OpStep[], next: string): Promise<void> {
     const env = useEnv.getState();
-    if (env.nodeOp?.state === "running") return; // one operation at a time
+    // One operation at a time; a second request (menu, palette) says so instead of doing nothing.
+    if (env.nodeOp?.state === "running") {
+      useIde.getState().setStatus(`${env.nodeOp.title} is still running: wait for it to finish.`);
+      return;
+    }
     env.setNodeBusy(kind);
     env.setNodeOp({ kind, title, steps: steps.map((s) => ({ label: s.label, status: "pending" })), state: "running", startedAt: Date.now() });
     let failed: string | null = null;
@@ -291,7 +295,8 @@ export class EnvironmentPlugin extends Plugin {
     await this.refreshNode(true); // the real state after the operation, whatever happened
     useEnv.getState().patchNodeOp(null, undefined, failed ? { state: "error", error: failed } : { state: "done", next });
     if (failed) {
-      await this.refreshAccounts();
+      // The operation already failed and says why: a second failure reading the accounts must not hide it.
+      await this.refreshAccounts().catch(() => undefined);
     } else {
       this.console().info(`${title}: done. ${next}`);
       // Success notices fade on their own; errors stay until dismissed.
@@ -469,7 +474,11 @@ export class EnvironmentPlugin extends Plugin {
 
   async createAccount(name: string): Promise<void> {
     if (!/^[a-z][a-z0-9_-]{0,31}$/i.test(name)) throw new Error("Account name: letters, digits, dash or underscore, starting with a letter");
-    await this.console().runHardkas(["localnet", "account", "create", name, "--json"]);
+    const run = await this.console().runHardkas(["localnet", "account", "create", name, "--json"]);
+    // A failed CLI call resolves (status "failed"): without this check the panel said "created" for nothing.
+    if (run.status !== "succeeded") {
+      throw new Error(`Could not create account ${name}: ${extractCliError(run.result, run.stderr) ?? `hardkas exited with code ${run.exitCode}`}`);
+    }
     await this.refreshAccounts();
   }
 

@@ -19,7 +19,12 @@ export class FileManagerPlugin extends Plugin {
 
   onActivation(): void {
     // Load the workspace tree asynchronously so plugins activate and render immediately on first paint.
-    void this.refresh();
+    // The Explorer stops its spinner on failure; the Console and the status bar say what went wrong.
+    void this.refresh().catch((e: unknown) => {
+      const msg = e instanceof Error ? e.message : String(e);
+      useIde.getState().log("error", `Could not read the project's files: ${msg}`);
+      useIde.getState().setStatus(`Could not read the project's files: ${msg}`);
+    });
   }
 
   async refresh(): Promise<void> {

@@ -119,7 +119,8 @@ export function HomeScreen({ onOpened }: Props) {
             <input
               id="home-open-folder-input"
               className="input font-mono flex-1 min-w-[200px]"
-              placeholder={home ? `${home.replace(/\\/g, "/")}/my-hardkas-project` : "C:/path/to/project"}
+              // Same folder the New project wizard creates projects in, so both point people to one place.
+              placeholder={home ? `${home.replace(/\\/g, "/")}/hardkas-projects/my-hardkas-app` : "C:/path/to/project"}
               value={openPath}
               onChange={(e) => setOpenPath(e.target.value)}
             />

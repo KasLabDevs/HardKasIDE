@@ -1,10 +1,18 @@
 import { create } from "zustand";
 import type { AssistantAuthStatus, AssistantConfigView, AssistantKeyCommands, AssistantKeyState } from "@/api/client";
+import {
+  deleteConversation,
+  newConversationId,
+  projectOf,
+  saveConversation,
+  setActive,
+  type ConversationBook
+} from "./conversations";
 
 /**
  * Unified Assistant conversation state (Claude Code / Gemini style):
- * Ask (read-only) and Agent (autonomous tools) turns live together in a continuous thread
- * persisted in localStorage; API keys always stay on ide-server.
+ * Ask (read-only) and Agent (autonomous tools) turns live together in a continuous thread. Each project keeps its
+ * own conversations in localStorage (see ./conversations); API keys always stay on ide-server.
  */
 
 export interface AgentStep {
@@ -39,6 +47,13 @@ export interface AnswerMeta {
 }
 
 const KEY = "hardkas-ide.assistant.thread.v2";
+export const BOOK_KEY = "hardkas-ide.assistant.conversations.v1";
+
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  updatedAt: number;
+}
 const MODE_KEY = "hardkas-ide.assistant.mode";
 const MAX_SAVED = 40;
 
@@ -58,11 +73,54 @@ function sanitizeStep(s: unknown): AgentStep | null {
   };
 }
 
-function load(): AssistantTurn[] {
+/** The single thread older versions kept for every project (moved into the first project opened). */
+function loadLegacy(): AssistantTurn[] {
   try {
-    const raw: unknown = JSON.parse(localStorage.getItem(KEY) ?? "[]");
-    if (!Array.isArray(raw)) return [];
-    return raw
+    return sanitizeTurns(JSON.parse(localStorage.getItem(KEY) ?? "[]"));
+  } catch {
+    return [];
+  }
+}
+
+function loadBook(): ConversationBook<AssistantTurn> {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(BOOK_KEY) ?? "{}");
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    const book: ConversationBook<AssistantTurn> = {};
+    for (const [project, value] of Object.entries(raw as Record<string, unknown>)) {
+      const v = value as { active?: unknown; list?: unknown };
+      if (!v || !Array.isArray(v.list)) continue;
+      const list = v.list
+        .filter((c): c is Record<string, unknown> => !!c && typeof c === "object" && typeof (c as { id?: unknown }).id === "string")
+        .map((c) => ({
+          id: c.id as string,
+          title: typeof c.title === "string" ? c.title : "Conversation",
+          updatedAt: typeof c.updatedAt === "number" ? c.updatedAt : 0,
+          turns: sanitizeTurns(c.turns)
+        }));
+      book[project] = { active: typeof v.active === "string" ? v.active : null, list };
+    }
+    return book;
+  } catch {
+    return {};
+  }
+}
+
+function saveBook(book: ConversationBook<AssistantTurn>): void {
+  try {
+    localStorage.setItem(BOOK_KEY, JSON.stringify(book));
+  } catch {
+    // storage unavailable or full: conversations last for the session only
+  }
+}
+
+function summaries(book: ConversationBook<AssistantTurn>, project: string | null): ConversationSummary[] {
+  return project ? projectOf(book, project).list.map(({ id, title, updatedAt }) => ({ id, title, updatedAt })) : [];
+}
+
+function sanitizeTurns(raw: unknown): AssistantTurn[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
       .filter((t): t is Record<string, unknown> => !!t && typeof t === "object" && (t.role === "user" || t.role === "assistant") && typeof t.content === "string")
       .map((t, i) => ({
         id: typeof t.id === "number" ? t.id : i + 1,
@@ -79,9 +137,6 @@ function load(): AssistantTurn[] {
         startedAt: typeof t.startedAt === "number" ? t.startedAt : undefined,
         endedAt: typeof t.endedAt === "number" ? t.endedAt : undefined
       }));
-  } catch {
-    return [];
-  }
 }
 
 function loadMode(): "chat" | "agent" {
@@ -93,16 +148,16 @@ function loadMode(): "chat" | "agent" {
   }
 }
 
-function persist(turns: AssistantTurn[]): void {
-  try {
-    const clean = turns
-      .filter((t) => !t.streaming)
-      .slice(-MAX_SAVED)
-      .map(({ pendingConfirm: _pc, ...rest }) => rest);
-    localStorage.setItem(KEY, JSON.stringify(clean));
-  } catch {
-    // storage unavailable: history lasts for the session only
-  }
+/** Saves the conversation into its project's list; returns the list to show (before a project opens: nothing saved). */
+function persist(project: string | null, conversationId: string, turns: AssistantTurn[]): ConversationSummary[] {
+  if (!project) return [];
+  const clean = turns
+    .filter((t) => !t.streaming)
+    .slice(-MAX_SAVED)
+    .map(({ pendingConfirm: _pc, ...rest }) => rest as AssistantTurn);
+  const book = saveConversation(loadBook(), project, conversationId, clean);
+  saveBook(book);
+  return summaries(book, project);
 }
 
 let seq = Date.now();
@@ -126,7 +181,18 @@ interface AssistantState {
   upsertStep(id: number, step: AgentStep): void;
   setConfirm(id: number, confirm: { id: string; command: string } | null): void;
   finishTurn(id: number, opts: { content?: string; error?: string; ok?: boolean }): void;
+  /** Starts a new conversation; the current one stays in the project's list. */
   clear(): void;
+  /** The open project (workspace root): its conversations, its last one open. */
+  project: string | null;
+  conversationId: string;
+  /** This project's saved conversations, most recent first. */
+  conversations: ConversationSummary[];
+  setProject(root: string | null): void;
+  openConversation(id: string): void;
+  removeConversation(id: string): void;
+  /** Another window (the agent popped out) changed the conversations: show what it saved. */
+  syncFromStorage(): void;
   setBusy(b: boolean): void;
   setConfig(
     c: AssistantConfigView,
@@ -140,9 +206,12 @@ interface AssistantState {
   setSettingsOpen(v: boolean): void;
 }
 
-export const useAssistant = create<AssistantState>((set) => ({
+export const useAssistant = create<AssistantState>((set, get) => ({
   mode: loadMode(),
-  turns: load(),
+  turns: [],
+  project: null,
+  conversationId: newConversationId(),
+  conversations: [],
   busy: false,
   config: null,
   auth: null,
@@ -227,13 +296,76 @@ export const useAssistant = create<AssistantState>((set) => ({
             }
           : t
       );
-      persist(turns);
-      return { turns, busy: false };
+      const conversations = persist(s.project, s.conversationId, turns);
+      return { turns, busy: false, conversations: s.project ? conversations : s.conversations };
     }),
 
   clear: () => {
-    persist([]);
-    set({ turns: [], busy: false });
+    const { project } = get();
+    const conversationId = newConversationId();
+    if (project) saveBook(setActive(loadBook(), project, conversationId));
+    set({ turns: [], busy: false, conversationId });
+  },
+
+  setProject: (root) => {
+    if (root === get().project) return;
+    if (!root) {
+      set({ project: null, turns: [], conversations: [], conversationId: newConversationId() });
+      return;
+    }
+    let book = loadBook();
+    // The one thread older versions kept goes to the first project opened, then the old key is dropped.
+    const legacy = loadLegacy();
+    if (legacy.length > 0) {
+      book = saveConversation(book, root, newConversationId(), legacy);
+      saveBook(book);
+      try {
+        localStorage.removeItem(KEY);
+      } catch {
+        // ignore
+      }
+    }
+    const p = projectOf(book, root);
+    const open = p.list.find((c) => c.id === p.active) ?? (p.active ? null : p.list[0]) ?? null;
+    set({
+      project: root,
+      conversationId: open?.id ?? p.active ?? newConversationId(),
+      turns: open?.turns ?? [],
+      conversations: summaries(book, root),
+      busy: false
+    });
+  },
+
+  openConversation: (id) => {
+    const { project } = get();
+    if (!project) return;
+    const book = setActive(loadBook(), project, id);
+    saveBook(book);
+    const found = projectOf(book, project).list.find((c) => c.id === id);
+    if (found) set({ conversationId: id, turns: found.turns, busy: false });
+  },
+
+  removeConversation: (id) => {
+    const { project, conversationId } = get();
+    if (!project) return;
+    const book = deleteConversation(loadBook(), project, id);
+    saveBook(book);
+    set({
+      conversations: summaries(book, project),
+      ...(id === conversationId ? { conversationId: newConversationId(), turns: [], busy: false } : {})
+    });
+  },
+
+  syncFromStorage: () => {
+    const { project, busy } = get();
+    if (!project || busy) return;
+    const book = loadBook();
+    const p = projectOf(book, project);
+    const open = p.list.find((c) => c.id === p.active);
+    set({
+      conversations: summaries(book, project),
+      ...(p.active ? { conversationId: p.active, turns: open?.turns ?? [] } : {})
+    });
   },
 
   setBusy: (busy) => set({ busy }),

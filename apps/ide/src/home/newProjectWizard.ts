@@ -132,3 +132,21 @@ export function prevWizardStep(current: WizardStep, minimalMode: boolean): Wizar
   if (current === 2) return 1;
   return 1;
 }
+
+/**
+ * The line of a failed project-creation log that says what went wrong: the last one that reads like an error
+ * (npm's "ERR!", "Error:", EACCES/ENOENT…), without ANSI colours, capped for a one-line message.
+ */
+export function lastErrorLine(lines: readonly string[]): string | null {
+  // eslint-disable-next-line no-control-regex
+  const clean = lines.map((l) => l.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").trim()).filter(Boolean);
+  for (let i = clean.length - 1; i >= 0; i--) {
+    const l = clean[i];
+    // cmd.exe's "is not recognized…" (and its Spanish "no se reconoce…") is what a missing npm/npx or a broken path prints.
+    if ((/\b(?:error|err!|failed|cannot|could not|not found|denied|EACCES|ENOENT|EPERM|EEXIST|ENOSPC)\b/i.test(l) || /is not recognized|no se reconoce/i.test(l)) && !/^\s*at\s/.test(l)) {
+      const text = l.replace(/^(?:npm\s+)?(?:ERR!|error)\s*:?\s*/i, "");
+      return text.length > 220 ? `${text.slice(0, 217)}…` : text;
+    }
+  }
+  return null;
+}

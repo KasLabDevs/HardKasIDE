@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, getSavedTabWorkspace, setSavedTabWorkspace, type WorkspaceInfo } from "@/api/client";
+import { api, getSavedTabWorkspace, getTabId, setSavedTabWorkspace, type WorkspaceInfo } from "@/api/client";
 import { EngineContext } from "@/engine/context";
 import { Engine } from "@/engine/engine";
 import { HomeScreen } from "@/home/HomeScreen";
@@ -22,12 +22,14 @@ import { AccountsPlugin, FilesPlugin, RunPlugin, SettingsPlugin } from "@/plugin
 import { AssistantPlugin } from "@/plugins/assistant";
 import { ConsolePlugin } from "@/plugins/console";
 import { WithDesktopBar } from "@/shell/DesktopBar";
+import { isDesktopApp } from "@/shell/WindowControls";
+import { installDesktopCloseGuard } from "@/shell/desktopClose";
 import { DialogHost } from "@/shell/DialogHost";
 import { confirmDialog } from "@/utils/dialog";
 import { Workbench } from "@/shell/Workbench";
 import { DetachedWorkbench } from "@/shell/DetachedWorkbench";
-import { useIde } from "@/store/ide";
-import { consumeDetachedFile, parseDetachQuery, subscribeDetachMessages } from "@/utils/detach";
+import { useIde, VIEW_PREFIX } from "@/store/ide";
+import { consumeDetachedFile, parseDetachQuery, postDetachMessage, subscribeDetachMessages } from "@/utils/detach";
 
 /**
  * Boot: build the engine, register every plugin, then
@@ -75,6 +77,35 @@ export default function App() {
   const [booted, setBooted] = useState(false);
   const [serverDown, setServerDown] = useState(false);
 
+  // The desktop window closes natively (X, Alt+F4, taskbar), where beforeunload never fires: ask on close-requested.
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    let off: (() => void) | undefined;
+    let cancelled = false;
+    void installDesktopCloseGuard()
+      .then((stop) => (cancelled ? stop() : (off = stop)))
+      .catch(() => undefined); // without the guard the window still closes, as before
+    return () => {
+      cancelled = true;
+      off?.();
+    };
+  }, []);
+
+  // The agent's own window closed natively (its X): the app says so (a closing page cannot), and it returns to its half.
+  useEffect(() => {
+    if (!isDesktopApp() || parseDetachQuery()) return;
+    let off: (() => void) | undefined;
+    let cancelled = false;
+    void import("@tauri-apps/api/event")
+      .then(({ listen }) => listen("agent-window-closed", () => useIde.getState().revealPlugin("assistant", "Assistant")))
+      .then((stop) => (cancelled ? stop() : (off = stop)))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      off?.();
+    };
+  }, []);
+
   // Warn before closing browser tab if there are unsaved editor changes.
   useEffect(() => {
     if (!hasDirtyFiles) return;
@@ -91,7 +122,9 @@ export default function App() {
     (async () => {
       try {
         let ws = await api.workspace.get();
-        if (!ws.root) {
+        // A detached window shares its IDE window's server tab: it shows that tab's project and never reopens one
+        // of its own (that would switch the IDE window's project under it).
+        if (!ws.root && !detachTarget) {
           const savedTabRoot = getSavedTabWorkspace();
           if (savedTabRoot) {
             ws = await api.workspace.open(savedTabRoot).catch(() => {
@@ -101,7 +134,7 @@ export default function App() {
           }
         }
         setWorkspace(ws.root ? ws : null);
-        setSavedTabWorkspace(ws.root ?? null);
+        if (!detachTarget) setSavedTabWorkspace(ws.root ?? null);
         setServerDown(false);
       } catch {
         setServerDown(true);
@@ -109,7 +142,35 @@ export default function App() {
         setBooted(true);
       }
     })();
-  }, [setWorkspace]);
+  }, [setWorkspace, detachTarget]);
+
+  // The IDE window and the windows it detached follow one project: the IDE window says when it changes, a detached
+  // window reloads onto it. The agent's own window says it is open, so the IDE window does not show it docked too.
+  const root = workspace?.root ?? null;
+  useEffect(() => {
+    if (!booted || detachTarget) return;
+    const tabId = getTabId();
+    if (tabId) postDetachMessage({ type: "workspace-changed", tabId, root });
+  }, [booted, detachTarget, root]);
+  useEffect(() => {
+    const tabId = getTabId();
+    if (!tabId) return;
+    const agentWindow = detachTarget?.kind === "view" && detachTarget.pluginName === "assistant";
+    const off = subscribeDetachMessages((msg) => {
+      if (!("tabId" in msg) || msg.tabId !== tabId) return;
+      if (detachTarget) {
+        if (msg.type === "workspace-changed" && msg.root !== (useIde.getState().workspace?.root ?? null)) location.reload();
+        else if (msg.type === "agent-window-ping" && agentWindow) postDetachMessage({ type: "agent-window-open", tabId });
+      } else if (msg.type === "agent-window-open") {
+        const ide = useIde.getState();
+        if ((ide.docks.assistant ?? "left") === "main") ide.closeFile(`${VIEW_PREFIX}assistant`);
+        else if (!ide.hiddenPanels.assistant) ide.setPanelHidden("assistant", true, true);
+      }
+    });
+    if (agentWindow) postDetachMessage({ type: "agent-window-open", tabId });
+    else if (!detachTarget) postDetachMessage({ type: "agent-window-ping", tabId });
+    return off;
+  }, [detachTarget]);
 
   // Activate plugins whenever a workspace becomes available.
   useEffect(() => {
@@ -161,7 +222,9 @@ export default function App() {
         }
         window.focus();
       } else if (msg.type === "reattach-view") {
-        store.openView(msg.pluginName, msg.title);
+        // The agent goes back where it is docked (its half of the window), not into a new editor tab.
+        if (msg.pluginName === "assistant") store.revealPlugin(msg.pluginName, msg.title);
+        else store.openView(msg.pluginName, msg.title);
         window.focus();
       } else if (msg.type === "file-saved") {
         const existing = store.openFiles.find((f) => f.path === msg.path);
@@ -220,8 +283,15 @@ export default function App() {
       <div className="h-full grid place-items-center p-8">
         <div className="max-w-md space-y-3 text-sm">
           <div className="text-lg font-semibold">IDE server not reachable</div>
-          <p className="text-fg-muted">The UI talks to the HardKas IDE server on port 7421 and it did not answer. Start it from the repo root:</p>
-          <pre className="rounded border border-border bg-bg-panel p-3 text-xs">pnpm dev:server</pre>
+          {isDesktopApp() ? (
+            // The desktop app starts its own server: there is no repo or terminal to send the user to.
+            <p className="text-fg-muted">The IDE's background server stopped answering. Close HardKas IDE and open it again: the app starts a fresh server. Your files are on disk and are not affected.</p>
+          ) : (
+            <>
+              <p className="text-fg-muted">The UI talks to the HardKas IDE server on port {location.port || "7421"} and it did not answer. Start it from the repo root:</p>
+              <pre className="rounded border border-border bg-bg-panel p-3 text-xs">pnpm dev:server</pre>
+            </>
+          )}
           <button type="button" className="btn-primary" onClick={() => location.reload()}>
             Retry
           </button>
@@ -239,6 +309,15 @@ export default function App() {
         ) : (
           <Workbench onHome={() => void goHome()} />
         )
+      ) : detachTarget ? (
+        <WithDesktopBar>
+          <div className="h-full grid place-items-center p-8 text-center text-sm text-fg-muted">
+            <div className="max-w-sm space-y-1">
+              <div className="text-fg font-semibold">No project open in the IDE window</div>
+              <p>Open one there: this window follows it.</p>
+            </div>
+          </div>
+        </WithDesktopBar>
       ) : (
         <WithDesktopBar>
           <HomeScreen onOpened={onOpened} />

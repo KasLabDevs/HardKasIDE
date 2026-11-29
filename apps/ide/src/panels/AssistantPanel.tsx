@@ -11,6 +11,7 @@ import {
   Clock,
   Coins,
   Copy,
+  CornerDownLeft,
   ExternalLink,
   Eye,
   FileCode2,
@@ -49,12 +50,124 @@ import { useAssistant, type AgentStep, type AssistantTurn } from "@/store/assist
 import { envOf, useIde, VIEW_PREFIX } from "@/store/ide";
 import { useScripts } from "@/store/scripts";
 import { copyText } from "@/utils/clipboard";
-import { openDetachedWindow, parseDetachQuery } from "@/utils/detach";
+import { closeDetachedWindow, openDetachedWindow, parseDetachQuery, postDetachMessage } from "@/utils/detach";
+import { WindowControls, isDesktopApp } from "@/shell/WindowControls";
 import { promptDialog } from "@/utils/dialog";
 
 const RESEARCH_GPT = "https://chatgpt.com/g/g-6887632bd778819191d51022323293ea-kaspa-research-gpt-for-kaspa-coin-v6";
 const DOCS_FOR_AI = "https://docs.kaspa.org/llms.txt";
 const OPENCODE_MODELS_PRIVACY = "https://opencode.ai/docs/zen";
+
+function ago(at: number, now = Date.now()): string {
+  const min = Math.round((now - at) / 60000);
+  if (min < 1) return "now";
+  if (min < 60) return `${min} min`;
+  const h = Math.round(min / 60);
+  if (h < 24) return `${h} h`;
+  return `${Math.round(h / 24)} d`;
+}
+
+/** This project's conversations: reopen one, or delete it. "New" keeps the current one here. */
+function ConversationsMenu({ disabled }: { disabled: boolean }) {
+  const conversations = useAssistant((s) => s.conversations);
+  const current = useAssistant((s) => s.conversationId);
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        disabled={disabled}
+        className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11.5px] font-medium text-fg-muted hover:text-fg hover:bg-bg-hover cursor-pointer disabled:opacity-40 disabled:cursor-default transition-colors"
+        title={disabled ? "Wait for the answer to finish to switch conversations" : "This project's conversations"}
+        aria-label="Conversations"
+        aria-expanded={open}
+      >
+        <MessageSquare size={12} />
+        <span>{conversations.length || ""}</span>
+        <ChevronDown size={11} />
+      </button>
+      {open && (
+        <div role="menu" aria-label="Conversations" className="absolute left-0 top-full mt-1 z-50 w-72 max-h-80 overflow-auto rounded-md border border-border bg-bg-panel shadow-lg py-1">
+          {conversations.length === 0 ? (
+            <div className="px-3 py-2 text-[11.5px] text-fg-muted">No saved conversations in this project yet. They appear here after the first answer.</div>
+          ) : (
+            conversations.map((c) => (
+              <div key={c.id} className={clsx("group flex items-center gap-2 px-2.5 py-1.5 hover:bg-bg-hover", c.id === current && "bg-bg-hover/60")}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="flex-1 min-w-0 text-left cursor-pointer"
+                  onClick={() => {
+                    useAssistant.getState().openConversation(c.id);
+                    setOpen(false);
+                  }}
+                  title={c.title}
+                >
+                  <div className={clsx("truncate text-[12px]", c.id === current ? "text-fg font-medium" : "text-fg-muted")}>{c.title}</div>
+                  <div className="text-[10.5px] text-fg-muted/70">{ago(c.updatedAt)}</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => useAssistant.getState().removeConversation(c.id)}
+                  className="shrink-0 p-0.5 rounded text-fg-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-error cursor-pointer"
+                  title="Delete this conversation"
+                  aria-label={`Delete conversation ${c.title}`}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** On an empty panel: pick up where you left off in this project. */
+function RecentConversations() {
+  const conversations = useAssistant((s) => s.conversations);
+  const current = useAssistant((s) => s.conversationId);
+  const recent = conversations.filter((c) => c.id !== current).slice(0, 3);
+  if (recent.length === 0) return null;
+  return (
+    <div className="pt-1">
+      <div className="px-1 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-fg-muted/80">Recent in this project</div>
+      <div className="rounded-lg border border-border/70 divide-y divide-border/60 overflow-hidden">
+        {recent.map((c) => (
+          <button
+            key={c.id}
+            type="button"
+            onClick={() => useAssistant.getState().openConversation(c.id)}
+            className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[12px] text-fg-muted hover:text-fg hover:bg-bg-hover cursor-pointer transition-colors"
+            title={`Reopen “${c.title}”`}
+          >
+            <MessageSquare size={12} className="shrink-0 opacity-70" />
+            <span className="flex-1 truncate">{c.title}</span>
+            <span className="shrink-0 text-[10.5px] text-fg-muted/70">{ago(c.updatedAt)}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 /** Suggestions on an empty panel: a short label to read, the full prompt to send. */
 type Starter = { label: string; prompt: string; icon: typeof FileCode2 };
@@ -243,8 +356,17 @@ export function AssistantPanel() {
     }
   };
 
+  const workspaceName = useIde((s) => s.workspace?.name);
+
+  /** Back to the IDE window, in its half; this window closes. */
+  const dockBack = () => {
+    postDetachMessage({ type: "reattach-view", pluginName: "assistant", title: "Assistant" });
+    void closeDetachedWindow();
+  };
+
+  /** In its own window the agent leaves the IDE window (the desktop app gives the two windows a half of the screen each). */
   const popOutWindow = () => {
-    openDetachedWindow({
+    const opened = openDetachedWindow({
       path: `${VIEW_PREFIX}assistant`,
       content: "",
       savedContent: "",
@@ -252,6 +374,9 @@ export function AssistantPanel() {
       kind: "view",
       title: "Assistant"
     });
+    if (!opened) return;
+    if (dock === "main") useIde.getState().closeFile(`${VIEW_PREFIX}assistant`);
+    else useIde.getState().setPanelHidden("assistant", true, true);
   };
 
   /** The Research GPT cannot be called from here (no API, no framing): hand it the question with its context. */
@@ -267,11 +392,23 @@ export function AssistantPanel() {
 
   return (
     <div className="h-full flex flex-col text-xs min-h-0 bg-bg">
-      {/* Minimal Claude Code / Gemini top bar: session controls & window placement */}
-      <div className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 border-b border-border bg-bg-panel/40">
-        <div className="flex items-center gap-1.5 min-w-0">
+      {/* Minimal Claude Code / Gemini top bar: session controls & window placement. In the agent's own window it is
+          also the window's title bar (drag it, Dock back, window controls): one bar instead of two. */}
+      <div
+        data-tauri-drag-region={isDetached || undefined}
+        className={clsx(
+          "shrink-0 flex items-center gap-1 border-b border-border select-none",
+          isDetached ? "titlebar h-9 pl-2.5 pr-2 bg-bg-panel" : "px-2.5 py-1.5 bg-bg-panel/40"
+        )}
+      >
+        <div data-tauri-drag-region={isDetached || undefined} className="flex items-center gap-1.5 min-w-0">
           <Sparkles size={13} className="text-accent shrink-0" />
           <span className="font-semibold text-fg truncate">Assistant</span>
+          {isDetached && workspaceName && (
+            <span className="text-[11.5px] text-fg-muted px-1.5 py-0.5 rounded bg-bg border border-border/60 truncate" title="The project open in the IDE window">
+              {workspaceName}
+            </span>
+          )}
         </div>
         <button
           type="button"
@@ -284,7 +421,8 @@ export function AssistantPanel() {
           <SquarePen size={12} />
           <span>New</span>
         </button>
-        <span className="flex-1" />
+        <ConversationsMenu disabled={busy} />
+        <span data-tauri-drag-region={isDetached || undefined} className="flex-1 self-stretch" />
         <button
           type="button"
           onClick={() => void askResearchGpt()}
@@ -329,14 +467,28 @@ export function AssistantPanel() {
         >
           <SlidersHorizontal size={13} />
         </button>
+        {isDetached && (
+          <>
+            <button
+              type="button"
+              onClick={dockBack}
+              className="ml-1 inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11.5px] font-medium text-fg-muted hover:text-fg hover:bg-bg-hover border border-border cursor-pointer transition-colors"
+              title="Put the Assistant back in the IDE window"
+            >
+              <CornerDownLeft size={12} /> Dock back
+            </button>
+            {isDesktopApp() && <WindowControls />}
+          </>
+        )}
       </div>
 
       {settingsOpen ? (
         <Settings onClose={() => setSettingsOpen(false)} />
       ) : (
         <>
+          {turns.length === 0 && <div className="flex-[2] min-h-0" />}
           {/* Continuous conversation thread (matches Claude Code / Gemini layout in sidebar, tab, or detached window) */}
-          <div className="flex-1 min-h-0 overflow-auto px-3 py-2.5">
+          <div className={clsx("min-h-0 overflow-auto px-3 py-2.5", turns.length === 0 ? "flex-initial" : "flex-1")}>
             <div className="max-w-3xl mx-auto w-full space-y-3">
               {turns.length === 0 && (
                 <div className="space-y-3 pt-1">
@@ -379,6 +531,7 @@ export function AssistantPanel() {
                     busy={busy || Boolean(needsConsent)}
                     onPick={(p) => send(p)}
                   />
+                  <RecentConversations />
                 </div>
               )}
 
@@ -491,6 +644,9 @@ export function AssistantPanel() {
           )}
         </div>
       </div>
+          {/* Empty: the welcome, the suggestions and the box sit together a little above the middle, not split
+              between the top and the bottom with nothing in between. */}
+          {turns.length === 0 && <div className="flex-[3] min-h-0" />}
         </>
       )}
     </div>

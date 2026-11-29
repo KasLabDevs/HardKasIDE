@@ -8,6 +8,7 @@ import { useScripts } from "@/store/scripts";
 import { EnvAccountsTrigger } from "./EnvAccountsTrigger";
 import { StatusEnvPill } from "./StatusEnvPill";
 import { isTextFile, openPalette } from "./actions";
+import { SILVER_TOOLCHAIN } from "@/utils/silverInspector";
 
 export function StatusBar({ borderless = false }: { borderless?: boolean } = {}) {
   const workspace = useIde((s) => s.workspace);
@@ -72,16 +73,17 @@ export function StatusBar({ borderless = false }: { borderless?: boolean } = {})
       {accountsReady && <EnvAccountsTrigger />}
       <span
         className="shrink-0 hidden md:inline font-mono text-[12px] px-1.5 py-0.5 rounded bg-bg border border-border text-accent"
-        title="Active SilverScript compiler & language spec version. Pin 'pragma silverscript ^0.1.0;' in your .sil contracts because the SilverScript API evolves rapidly."
+        title={`The SilverScript compiler and language version this IDE targets (HardKas installs silverc ${SILVER_TOOLCHAIN.silvercVersion} per project; Getting started shows whether it is installed). Pin 'pragma silverscript ${SILVER_TOOLCHAIN.supportedPragma};' in your .sil contracts: the SilverScript API evolves rapidly.`}
       >
-        silverc v1.0.0 · SilverScript ^0.1.0
+        silverc v{SILVER_TOOLCHAIN.silvercVersion} · SilverScript {SILVER_TOOLCHAIN.supportedPragma}
       </span>
+      {/* A CLI other than the tested one is worth knowing, not worth shouting: a small ⚠, the details on hover. */}
       <span
-        className={clsx("shrink-0 hidden sm:inline tabular-nums", cliMismatch(cli) && "text-warn")}
-        title={cli ? (cliMismatch(cli) ? `hardkas ${cli.version} from ${cli.source}; this IDE was tested with ${cli.pinned}` : `hardkas ${cli.version ?? "?"} from ${cli.source} (${cli.command})`) : "Asking the server which hardkas it runs…"}
+        className="shrink-0 hidden sm:inline-flex items-center gap-1 tabular-nums"
+        title={cli ? (cliMismatch(cli) ? `This project uses hardkas ${cli.version} (from ${cli.source}); this IDE was tested with ${cli.pinned}. Records and command output may differ.` : `hardkas ${cli.version ?? "?"} from ${cli.source} (${cli.command})`) : "Asking the server which hardkas it runs…"}
       >
         HardKas IDE {__APP_VERSION__} · CLI {cli ? (cli.version ?? "not found") : "…"}
-        {cliMismatch(cli) ? ` (tested with ${cli!.pinned})` : ""}
+        {cliMismatch(cli) && <AlertTriangle size={11} className="text-warn" aria-label={`Tested with ${cli!.pinned}`} />}
       </span>
     </footer>
   );
