@@ -1,7 +1,8 @@
 import clsx from "clsx";
 import { ArrowRightLeft, Coins, FileCode2, GitBranch, Handshake, Lock } from "lucide-react";
-import { useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useMemo, type KeyboardEvent, type ReactNode } from "react";
 import { useIde } from "@/store/ide";
+import { useRunTab, type RunTabId } from "@/store/runTab";
 import { useSilver } from "@/store/silver";
 import { groupCovenantChains } from "@/utils/silverRecords";
 import { NodeBusyCover } from "@/shell/NodeOpProgress";
@@ -12,9 +13,7 @@ import { COVENANT_CARDS, KCC20_CARDS, KCC20_NODE_CARDS, SILVER_CARDS, ZK_CARDS }
 import { EscrowTab } from "./run/EscrowTab";
 import { PaymentsTab } from "./run/PaymentsTab";
 
-type TabId = "payments" | "silver" | "covenants" | "escrow" | "kcc20" | "zk";
-
-const TABS: ReadonlyArray<{ id: TabId; label: string; icon: typeof Lock }> = [
+const TABS: ReadonlyArray<{ id: RunTabId; label: string; icon: typeof Lock }> = [
   { id: "payments", label: "Payments", icon: ArrowRightLeft },
   { id: "silver", label: "SilverScript", icon: FileCode2 },
   { id: "covenants", label: "Covenants", icon: GitBranch },
@@ -23,36 +22,16 @@ const TABS: ReadonlyArray<{ id: TabId; label: string; icon: typeof Lock }> = [
   { id: "zk", label: "ZK", icon: Lock }
 ];
 
-const TAB_KEY = "hardkas-ide.run-tab";
-
-function loadTab(): TabId {
-  try {
-    const saved = localStorage.getItem(TAB_KEY);
-    if (TABS.some((t) => t.id === saved)) return saved as TabId;
-  } catch {
-    /* storage can be blocked: start on the first tab */
-  }
-  return "payments";
-}
-
 /**
  * Deploy & Run: one tab per kind of work, in the editor's tab style: payments, SilverScript, covenants, escrow, KCC20, ZK.
- * Where it runs (simulator, local node, testnet) is chosen in the top bar, not here.
+ * Where it runs (simulator, local node, testnet) is chosen in the Servers view, not here.
  */
 export function RunPanel() {
   const target = useIde((s) => s.target);
   const covenants = useSilver((s) => s.covenants);
   const covenantCount = useMemo(() => groupCovenantChains(covenants).length, [covenants]);
-  const [tab, setTab] = useState<TabId>(loadTab);
-
-  const select = (id: TabId) => {
-    setTab(id);
-    try {
-      localStorage.setItem(TAB_KEY, id);
-    } catch {
-      /* not remembered: fine */
-    }
-  };
+  const tab = useRunTab((s) => s.tab);
+  const select = useRunTab((s) => s.select);
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const i = TABS.findIndex((t) => t.id === tab);
@@ -131,7 +110,8 @@ export function RunPanel() {
     <div className="@container relative h-full min-h-full overflow-auto flex flex-col text-xs">
       {target === "localnet" && <NodeBusyCover label="The local node is changing…" />}
 
-      <div role="tablist" aria-label="Deploy and run" onKeyDown={onKeyDown} className="sticky top-0 z-20 h-[30px] shrink-0 flex items-end px-1 gap-0.5 border-b border-border bg-bg-panel overflow-x-auto" data-testid="deploy-run-mode-bar">
+      {/* One row where the panel is wide; in a side column the tabs wrap to a second row instead of running into each other. */}
+      <div role="tablist" aria-label="Deploy and run" onKeyDown={onKeyDown} className="sticky top-0 z-20 min-h-[30px] shrink-0 flex flex-wrap items-end px-1 pt-0.5 gap-x-0.5 border-b border-border bg-bg-panel" data-testid="deploy-run-mode-bar">
         {TABS.map((t) => {
           const active = t.id === tab;
           const Icon = t.icon;
@@ -146,12 +126,15 @@ export function RunPanel() {
               tabIndex={active ? 0 : -1}
               data-testid={`run-tab-${t.id}`}
               onClick={() => select(t.id)}
+              // `shrink-0`: a tab keeps the width of its label. Every tab has a 24px floor (index.css), which replaces
+              // the "never narrower than my content" a flex item starts with, so the row squeezed the tabs under their text.
               className={clsx(
-                "h-[calc(100%-2px)] flex items-center gap-1 px-2 text-[12px] leading-none rounded-t-[4px] border-t border-x cursor-pointer select-none whitespace-nowrap outline-none focus-visible:ring-1 focus-visible:ring-accent",
+                "h-[27px] shrink-0 flex items-center gap-1 px-2 text-[12px] leading-none rounded-t-[4px] border-t border-x cursor-pointer select-none whitespace-nowrap outline-none focus-visible:ring-1 focus-visible:ring-accent",
                 active ? "bg-bg text-fg border-border border-t-accent relative z-10 -mb-px pb-px" : "text-fg-muted border-transparent hover:text-fg hover:bg-bg-hover/70"
               )}
             >
-              <Icon size={13} className={clsx("shrink-0", active && "text-accent")} />
+              {/* Below the width that holds six icons and six names in one row, the icons go: the names then fit in two rows of a side column. */}
+              <Icon size={13} className={clsx("shrink-0 @max-lg:hidden", active && "text-accent")} />
               {t.label}
               {t.id === "covenants" && covenantCount > 0 && <span className="rounded-full bg-accent/20 px-1 font-mono text-[12px] tabular-nums text-accent">{covenantCount}</span>}
             </button>

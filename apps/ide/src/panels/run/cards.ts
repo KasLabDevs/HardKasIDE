@@ -235,7 +235,10 @@ const KCC20_ZERO_CTOR_SAMPLE = JSON.stringify(
 const KCC20_CAVEAT =
   "A token's outputs are found through this workspace's records of the covenant (a node cannot be asked by covenant id): a transfer made by another workspace is not seen, only its effect. Balances count only outputs the node lists unspent and whose state commits to their address.";
 
-const WAIT = { id: "wait", label: "Wait for confirmation", kind: "flag" as const, as: "option" as const, flag: "--wait", initial: "true", hint: "Blocks confirm only while the miner runs: use Mine a burst in Servers." };
+/** How a command that waits gets its blocks on the local node: the names are those of the Local node card (MinerNotice). */
+const NEEDS_BLOCKS = "Needs blocks: on the local node the IDE mines them while it waits (Mine automatically, in Servers); with that off, press Mine blocks now there.";
+
+const WAIT = { id: "wait", label: "Wait for confirmation", kind: "flag" as const, as: "option" as const, flag: "--wait", initial: "true", hint: NEEDS_BLOCKS };
 // 600 like the covenant forms: a burst's miner can take a minute or two to find its first block, and the CLI's default
 // 120 s gave SILVER_CONFIRMATION_TIMEOUT on a transfer the node then confirmed (nothing lost: the record says so).
 const TIMEOUT = { id: "timeout", label: "Confirmation timeout (s)", kind: "text" as const, as: "option" as const, flag: "--timeout", initial: "600", hint: "The CLI's own default is 120." };
@@ -617,7 +620,7 @@ export const ESCROW_CARDS: ReadonlyArray<CommandSpec> = [
     fields: [
       ESCROW_ID,
       { id: "from", label: "Buyer's account", kind: "account", as: "option", flag: "--from", required: true, signs: true, initial: "alice", hint: "Its key must be the escrow's buyer key." },
-      { id: "wait", label: "Wait until a chain block accepts it (120 s)", kind: "flag", as: "option", flag: "--wait", hint: "Needs blocks: mine a burst or start the miner while it waits. Without it the funding is broadcast and reconcile confirms it later." },
+      { id: "wait", label: "Wait until a chain block accepts it (120 s)", kind: "flag", as: "option", flag: "--wait", hint: `${NEEDS_BLOCKS} Unticked, the funding is broadcast and reconcile confirms it later.` },
       ESCROW_NETWORK
     ]
   },
@@ -681,7 +684,7 @@ export const ESCROW_CARDS: ReadonlyArray<CommandSpec> = [
     fields: [
       ESCROW_ID,
       { id: "signatures", label: "Signed request files", kind: "text", as: "option", flag: "--signatures", list: true, variadic: true, placeholder: "a.request.json, b.request.json", hint: "From signers in other workspaces, separated by commas. Empty when everyone signed here." },
-      { id: "wait", label: "Wait until a chain block accepts it (120 s)", kind: "flag", as: "option", flag: "--wait", hint: "Needs blocks: mine a burst or start the miner while it waits." },
+      { id: "wait", label: "Wait until a chain block accepts it (120 s)", kind: "flag", as: "option", flag: "--wait", hint: NEEDS_BLOCKS },
       ESCROW_NETWORK
     ]
   },

@@ -216,8 +216,10 @@ function TabButton({ active, onClick, label, count, icon }: { active: boolean; o
       role="tab"
       aria-selected={active}
       onClick={onClick}
+      // `shrink-0`: with a tab per deployed contract the row scrolls; without it the tabs were squeezed under their
+      // labels (every tab has a 24px floor, see index.css) and the names ran into each other.
       className={clsx(
-        "flex items-center gap-1.5 px-3 h-9 whitespace-nowrap cursor-pointer border-r border-border outline-none focus-visible:ring-1 focus-visible:ring-accent",
+        "shrink-0 flex items-center gap-1.5 px-3 h-9 whitespace-nowrap cursor-pointer border-r border-border outline-none focus-visible:ring-1 focus-visible:ring-accent",
         active ? "bg-bg text-fg border-b-2 border-b-accent" : "text-fg-muted hover:text-fg hover:bg-bg-hover"
       )}
     >

@@ -8,6 +8,7 @@ import type { ConsolePlugin } from "@/plugins/console";
 import type { EnvironmentPlugin } from "@/plugins/environment";
 import { useEnv } from "@/store/env";
 import { useIde } from "@/store/ide";
+import { openDeployRun } from "@/store/runTab";
 import { useSilver } from "@/store/silver";
 import { GUIDE_EVENT, GUIDE_HIDDEN_KEY } from "./actions";
 import { HardKasMark } from "./Logo";
@@ -258,16 +259,6 @@ function GettingStarted({ onHide }: { onHide: () => void }) {
       setToolBusy(null);
     }
   };
-  const reveal = (name: string, title: string) => useIde.getState().revealPlugin(name, title);
-  const openDeployRun = async (tab: "silver") => {
-    try {
-      localStorage.setItem("hardkas-ide.run-tab", tab); // the panel starts on this tab when it mounts
-    } catch {
-      // fine
-    }
-    reveal("deployRun", "Deploy & Run");
-  };
-
   const local = target === "localnet";
   // The node runs, but it was started from another project: this one has no dev accounts of its own yet.
   const connect = local && node?.rpcReady === true && devKeysMissing;
@@ -344,7 +335,7 @@ function GettingStarted({ onHide }: { onHide: () => void }) {
       done: deployments.length > 0,
       action: "Open Deploy & Run",
       icon: <Rocket size={14} />,
-      run: () => openDeployRun("silver")
+      run: async () => openDeployRun("silver")
     },
     {
       id: "spend",
@@ -353,7 +344,7 @@ function GettingStarted({ onHide }: { onHide: () => void }) {
       done: spends.length > 0,
       action: "Open Deploy & Run",
       icon: <Play size={14} />,
-      run: () => openDeployRun("silver")
+      run: async () => openDeployRun("silver")
     },
     {
       id: "graph",

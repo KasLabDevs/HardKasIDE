@@ -1081,7 +1081,7 @@ app.post("/api/node/miner", async (c) => {
     // creates a fresh one, so remove the stale container and say so.
     if (body.action === "start" && /network namespace|No such container/i.test(message)) {
       await docker(["rm", "-f", MINER_CONTAINER], 30000);
-      return c.json({ ok: false, code: "STALE_MINER", message: "The miner container belonged to a previous node and has been removed. Mine a burst to create a new one." }, 409);
+      return c.json({ ok: false, code: "STALE_MINER", message: "The miner container belonged to a previous node and has been removed. Press Mine blocks now to create a new one." }, 409);
     }
     return c.json({ ok: false, code: "DOCKER_ERROR", message }, 500);
   }

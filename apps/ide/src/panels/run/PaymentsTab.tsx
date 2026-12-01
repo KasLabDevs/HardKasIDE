@@ -109,9 +109,13 @@ export function PaymentsTab() {
     <div className="space-y-4" data-testid="l1-transfers-section">
       <div className="flex items-center gap-1.5 text-fg-muted">
         <RadioTower size={12} className="shrink-0" />
-        <span className="truncate">
-          Sending on <span className="text-fg">{where.label}</span> · {where.networkId}. Change it in the top bar.
+        <span className="truncate" title={`${where.label} · ${where.networkId}`}>
+          Sending on <span className="text-fg">{where.label}</span> · {where.networkId}
         </span>
+        {/* The environment is switched in the Servers view (the status bar's pill opens it too). */}
+        <button type="button" className="shrink-0 text-accent hover:underline cursor-pointer" onClick={() => useIde.getState().revealPlugin("environment", "Servers")} title="Servers: switch between the Simulator, the local node and testnet-10">
+          Change in Servers
+        </button>
       </div>
 
       <button type="button" className="btn-ghost w-full justify-center" onClick={() => void engine.call("runHistory", "open")} title="Payments, deploys and contract calls, with a tab per contract">

@@ -178,6 +178,9 @@ export function readEscrowRecordText(recordPath: string, text: string): Parsed<E
   return parseEscrowRecord(recordPath, raw);
 }
 
+/** What gets a broadcast transaction into a block on the local node, by the name of the button (the Local node card, in Servers). */
+const MINE_BLOCKS = "mine blocks (Mine blocks now, in Servers)";
+
 /**
  * The next step of the lifecycle for a record, in the words the CLI itself uses in its "Next:" hints. Derived from
  * the record's state and the status of its funding and release; nothing else.
@@ -185,13 +188,13 @@ export function readEscrowRecordText(recordPath: string, text: string): Parsed<E
 export function escrowNextStep(r: EscrowRecordView): string {
   if (r.state === "CREATED") {
     if (r.funding.status === "verification_timeout") return "The funding was sent and its outcome is not known: reconcile before funding again.";
-    if (r.funding.status === "broadcast") return "The funding is in the mempool: mine a burst, then reconcile to record it as FUNDED.";
+    if (r.funding.status === "broadcast") return `The funding is in the mempool: ${MINE_BLOCKS}, then reconcile to record it as FUNDED.`;
     return "Fund it from the buyer's account (principal + fee budget).";
   }
   if (r.state === "FUNDED") {
     // sdk.escrow records FUNDED as soon as the node took the funding; a release is sent only once a chain block has it.
     if (r.funding.status === "verification_timeout") return "The funding was sent and its outcome is not known: reconcile before anything else.";
-    if (r.funding.status === "broadcast") return "The funding is in the mempool: mine a burst, then reconcile (a release is sent only once a chain block accepted the funding). You can prepare and sign meanwhile.";
+    if (r.funding.status === "broadcast") return `The funding is in the mempool: ${MINE_BLOCKS}, then reconcile (a release is sent only once a chain block accepted the funding). You can prepare and sign meanwhile.`;
     return "Prepare the release of one branch.";
   }
   if (r.state === "PARTIALLY_SIGNED") {
@@ -199,7 +202,7 @@ export function escrowNextStep(r: EscrowRecordView): string {
     return `Signed by ${r.signatures.join(", ")}: the remaining required role signs next.`;
   }
   if (r.state === "READY_TO_RELEASE") {
-    if (r.release?.status === "broadcast") return "The release is in the mempool: mine a burst, then reconcile to record it as RELEASED.";
+    if (r.release?.status === "broadcast") return `The release is in the mempool: ${MINE_BLOCKS}, then reconcile to record it as RELEASED.`;
     if (r.release?.status === "verification_timeout") return "The release was sent and its outcome is not known: reconcile before anything else.";
     return "Every required role signed: release it.";
   }
