@@ -207,10 +207,13 @@ interface IdeState {
   setActiveFile(path: string | null): void;
   /** Opens (or focuses) a main-panel plugin view as a tab. */
   openView(pluginName: string, title: string): void;
-  setActiveSidePlugin(name: string): void;
   /** Puts every panel back where it starts (the Assistant in the right column, the rest on the left) and shows the console. */
   resetLayout(): void;
-  /** Shows a plugin wherever it is docked (left column, stacked, right column or editor tab). */
+  /**
+   * Shows a plugin wherever it is docked (left column, stacked, right column or editor tab). The one way to show a
+   * side-panel plugin: selecting it in the left column by name showed the Explorer for any view docked elsewhere, as
+   * Deploy & Run is from the start.
+   */
   revealPlugin(name: string, title?: string): void;
   /** Last plugin revealed in a column that is always visible (lets a view focus itself). */
   revealed: string | null;
@@ -399,7 +402,6 @@ export const useIde = create<IdeState>((set, get) => ({
         activeFile: path
       };
     }),
-  setActiveSidePlugin: (activeSidePlugin) => set({ activeSidePlugin, sidebarOpen: true }),
   revealPlugin: (name, title) => {
     if (get().hiddenPanels[name]) get().setPanelHidden(name, false);
     const dock = get().docks[name] ?? "left";

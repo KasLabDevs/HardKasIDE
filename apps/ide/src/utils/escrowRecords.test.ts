@@ -130,12 +130,12 @@ describe("escrowNextStep", () => {
   const view = (o: unknown) => parseEscrowRecord(undefined, raw(o)).record!;
   it("follows the CLI's own Next hints through the lifecycle", () => {
     expect(escrowNextStep(view(created))).toMatch(/^Fund it from the buyer's account/);
-    expect(escrowNextStep(view(funded))).toMatch(/mine a burst, then reconcile/);
+    expect(escrowNextStep(view(funded))).toMatch(/mine blocks \(Mine blocks now, in Servers\), then reconcile/);
     expect(escrowNextStep({ ...view(funded), funding: { ...view(funded).funding, status: "confirmed" } })).toBe("Prepare the release of one branch.");
     expect(escrowNextStep({ ...view(funded), state: "PARTIALLY_SIGNED", preparedRelease: { branch: "mutualRelease" } })).toMatch(/each required role signs/);
     expect(escrowNextStep({ ...view(funded), state: "PARTIALLY_SIGNED", preparedRelease: { branch: "mutualRelease" }, signatures: ["buyer"] })).toMatch(/Signed by buyer/);
     expect(escrowNextStep({ ...view(released), state: "READY_TO_RELEASE", release: undefined })).toMatch(/release it/);
-    expect(escrowNextStep({ ...view(released), state: "READY_TO_RELEASE", release: { transactionId: RELEASE_TX, status: "broadcast" } })).toMatch(/mine a burst, then reconcile/);
+    expect(escrowNextStep({ ...view(released), state: "READY_TO_RELEASE", release: { transactionId: RELEASE_TX, status: "broadcast" } })).toMatch(/mine blocks \(Mine blocks now, in Servers\), then reconcile/);
     expect(escrowNextStep(view(released))).toMatch(/^Released: a chain block accepted/);
     expect(escrowNextStep({ ...view(released), state: "SETTLED" })).toBe("");
   });

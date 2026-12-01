@@ -8,6 +8,7 @@ import type { ConsolePlugin } from "@/plugins/console";
 import { formatKas, useEnv } from "@/store/env";
 import { useSilver, type DeployRecord, type SpendRecord } from "@/store/silver";
 import { useIde } from "@/store/ide";
+import { openDeployRun } from "@/store/runTab";
 import { copyText } from "@/utils/clipboard";
 import {
   accepted,
@@ -257,7 +258,7 @@ export function CovenantView() {
           <p className="text-[12px] text-fg-muted leading-relaxed">
             The covenant graph draws a SilverScript contract from its compile record, plus the deploy and spend records HardKas wrote for it. This workspace has no deploy records, and nothing has been compiled in this session: compile a <code>.sil</code> file (Ctrl+Enter in the editor) to see it here.
           </p>
-          <button type="button" className="btn-primary mx-auto" onClick={() => useIde.getState().setActiveSidePlugin("silverCompiler")}>
+          <button type="button" className="btn-primary mx-auto" onClick={() => useIde.getState().revealPlugin("silverCompiler", "SilverScript compiler")}>
             <FileCode2 size={13} /> Open the compiler
           </button>
         </div>
@@ -311,7 +312,7 @@ export function CovenantView() {
           >
             <RadioTower size={12} className={clsx(canAskNode ? "text-ok" : "text-fg-muted", checking && "animate-pulse")} /> {checking ? "Asking the node…" : chain ? "Check again" : "Check on node"}
           </button>
-          <button type="button" onClick={() => useIde.getState().setActiveSidePlugin("deployRun")} className="btn-primary !py-1 !h-7 text-[12px]" title="Deploy or call the contract from Deploy & Run">
+          <button type="button" onClick={() => openDeployRun("silver")} className="btn-primary !py-1 !h-7 text-[12px]" title="Deploy or call the contract from Deploy & Run → SilverScript">
             <Play size={11} /> Deploy &amp; Run
           </button>
         </div>

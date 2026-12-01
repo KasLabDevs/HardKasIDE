@@ -32,6 +32,7 @@ import type { SilverPlugin } from "@/plugins/silver";
 import { EclipseTypeBadge, openNewArtifactWizard } from "@/shell/NewArtifactDialog";
 import { folderDiagCounts, normalizeDiagPath, useDiagnostics } from "@/store/diagnostics";
 import { useIde } from "@/store/ide";
+import { openDeployRun } from "@/store/runTab";
 import { copyText } from "@/utils/clipboard";
 import { confirmDialog, promptDialog } from "@/utils/dialog";
 import { hardkasNote, hiddenNote } from "@/utils/hardkasNotes";
@@ -408,7 +409,7 @@ function ContextMenu({ menu, onClose }: { menu: MenuState; onClose: () => void }
   const compile = async (thenDeploy: boolean) => {
     await engine.call("fileManager", "open", n.path);
     const result = await engine.get<CompilerPlugin>("silverCompiler").compile(n.path);
-    if (thenDeploy && result.ok) useIde.getState().setActiveSidePlugin("deployRun");
+    if (thenDeploy && result.ok) openDeployRun("silver");
   };
 
   const newSubmenu: ContextEntry[] = [
@@ -516,7 +517,7 @@ function ContextMenu({ menu, onClose }: { menu: MenuState; onClose: () => void }
       id: "show-deploy",
       label: "Deploy & Run",
       icon: <Rocket size={13} className="text-accent" />,
-      run: () => useIde.getState().setActiveSidePlugin("deployRun")
+      run: () => openDeployRun()
     },
     {
       id: "show-index",
@@ -613,7 +614,7 @@ function ContextMenu({ menu, onClose }: { menu: MenuState; onClose: () => void }
         icon: <PackageOpen size={13} className="text-accent" />,
         run: () => {
           void engine.get<SilverPlugin>("silverContracts").loadDeployRecord(n.path);
-          useIde.getState().setActiveSidePlugin("deployRun");
+          openDeployRun("silver");
         }
       }
     );

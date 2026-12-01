@@ -9,6 +9,7 @@ import type { EditorPlugin } from "@/plugins/editor";
 import type { EnvironmentPlugin } from "@/plugins/environment";
 import type { LineagePlugin } from "@/plugins/lineage";
 import { DEFAULT_ZOOM, useIde } from "@/store/ide";
+import { openDeployRun } from "@/store/runTab";
 import { useScripts } from "@/store/scripts";
 import { useSearch } from "@/store/search";
 import { useUpdates } from "@/store/updates";
@@ -130,14 +131,14 @@ export function CommandPalette() {
       { id: "go:line", kind: "command", title: "Go to Line/Column…", keys: "Ctrl+G", run: () => openPalette(":") },
       { id: "outline", kind: "command", title: "Toggle Outline", run: () => ide().setOutlineOpen(!ide().outlineOpen) },
       { id: "layout:reset", kind: "command", title: "Layout: reset panels to their default places", hint: "undo any docking", run: () => ide().resetLayout() },
-      { id: "run", kind: "command", title: "Open Deploy & Run", run: () => ide().setActiveSidePlugin("deployRun") },
+      { id: "run", kind: "command", title: "Open Deploy & Run", run: () => openDeployRun() },
       { id: "scripts", kind: "command", title: "Open Scripts (package.json launcher)", run: () => ide().revealPlugin("scripts", "Scripts") },
       { id: "scripts:stop", kind: "command", title: "Scripts: stop all running scripts", run: () => useScripts.getState().stopAllScripts() },
-      { id: "servers", kind: "command", title: "Open Servers (node & accounts)", run: () => ide().setActiveSidePlugin("environment") },
-      { id: "accounts", kind: "command", title: "Open Accounts (keys & balances)", run: () => ide().setActiveSidePlugin("accounts") },
+      { id: "servers", kind: "command", title: "Open Servers (node & accounts)", run: () => ide().revealPlugin("environment", "Servers") },
+      { id: "accounts", kind: "command", title: "Open Accounts (keys & balances)", run: () => ide().revealPlugin("accounts", "Accounts") },
       { id: "assistant", kind: "command", title: "Open Assistant (chat about Kaspa & SilverScript)", hint: "grounded in docs.kaspa.org", run: () => ide().revealPlugin("assistant", "Assistant") },
       { id: "artifacts", kind: "command", title: "Open Index (artifacts, transactions, SQL)", hint: "the files HardKAS wrote in .hardkas/", run: () => void engine.call("queryIndex", "open") },
-      { id: "files", kind: "command", title: "Open Explorer", run: () => ide().setActiveSidePlugin("files") },
+      { id: "files", kind: "command", title: "Open Explorer", run: () => ide().revealPlugin("files", "Explorer") },
       { id: "node:start", kind: "command", title: "Node: start localnet (rusty-kaspad)", hint: "hardkas localnet start --toccata", run: () => engine.get<EnvironmentPlugin>("environment").startNode() },
       { id: "node:stop", kind: "command", title: "Node: stop localnet", hint: "hardkas localnet stop", run: () => engine.get<EnvironmentPlugin>("environment").stopNode() },
       { id: "node:restart", kind: "command", title: "Node: restart localnet", run: () => engine.get<EnvironmentPlugin>("environment").restartNode() },

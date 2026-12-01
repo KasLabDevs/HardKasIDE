@@ -17,7 +17,6 @@ export function IconRail() {
   const engine = useEngine();
   useEngineVersion();
   const active = useIde((s) => s.activeSidePlugin);
-  const setActive = useIde((s) => s.setActiveSidePlugin);
   const docks = useIde((s) => s.docks);
   const hiddenPanels = useIde((s) => s.hiddenPanels);
   const togglePanelHidden = useIde((s) => s.togglePanelHidden);
@@ -54,7 +53,7 @@ export function IconRail() {
     const toggle = () => {
       if (dock === "left") {
         if (isActive) setSidebarOpen(false);
-        else setActive(p.profile.name);
+        else revealPlugin(p.profile.name, p.profile.displayName);
       } else if (dock === "right") {
         togglePanelHidden(p.profile.name);
       } else if (dock === "leftBottom") {

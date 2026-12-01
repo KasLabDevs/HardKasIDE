@@ -9,6 +9,7 @@ import { silverDebugLine, useSilverDebug } from "@/store/silverDebug";
 import { diagnosticsAtPosition, fixableDiagnosticsInRange, normalizeDiagPath, useDiagnostics } from "@/store/diagnostics";
 import { useEditorCursor } from "@/store/editorCursor";
 import { useIde } from "@/store/ide";
+import { openDeployRun } from "@/store/runTab";
 import { useVsx } from "@/store/vsx";
 import { monacoThemeName } from "@/plugins/vsx";
 import { analyzeSilverSymbols, getSilverSymbolHover } from "@/utils/silverLinter";
@@ -471,7 +472,7 @@ export function Editor() {
       editor.onDidChangeModel(() => isSil.set(editor.getModel()?.getLanguageId() === "silverscript"));
       const compileCurrent = async (thenDeploy: boolean) => {
         const result = await engine.call<{ ok: boolean } | null>("silverCompiler", "compileCurrent");
-        if (thenDeploy && result?.ok) useIde.getState().setActiveSidePlugin("deployRun");
+        if (thenDeploy && result?.ok) openDeployRun("silver");
       };
       editor.addAction({
         id: "hardkas.silver.compile",
@@ -541,7 +542,7 @@ export function Editor() {
         precondition: "hardkasSilverScript",
         contextMenuGroupId: "0_hardkas",
         contextMenuOrder: 3,
-        run: () => useIde.getState().setActiveSidePlugin("silverCompiler")
+        run: () => useIde.getState().revealPlugin("silverCompiler", "SilverScript compiler")
       });
       editor.addAction({
         id: "hardkas.silver.openCovenantGraph",

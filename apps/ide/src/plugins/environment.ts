@@ -634,7 +634,7 @@ export class EnvironmentPlugin extends Plugin {
         payload = unwrapEnvelope(run.result);
         after = (payload?.after ?? null) as { matureBalanceSompi?: string | number } | null;
         if (payload?.status === "TOCCATA_FUNDING_PENDING_MATURITY" && parseSompi(after?.matureBalanceSompi) === 0n) {
-          throw new Error(`Funding ${name} is still pending maturity on localnet. Try mining a burst in Servers.`);
+          throw new Error(`Funding ${name} is still pending maturity on localnet. Try Mine blocks now, in Servers.`);
         }
       }
       await this.waitForConfirmedBalance(name, network, beforeSompi, 30_000, opts?.note);
