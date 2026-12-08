@@ -6,6 +6,7 @@ import { HomeScreen } from "@/home/HomeScreen";
 import { CompilerPlugin } from "@/plugins/compiler";
 import { EditorPlugin } from "@/plugins/editor";
 import { EnvironmentPlugin } from "@/plugins/environment";
+import { ClusterPlugin } from "@/plugins/cluster";
 import { DebugPlugin } from "@/plugins/debug";
 import { ExplorerPlugin } from "@/plugins/explorer";
 import { FileManagerPlugin } from "@/plugins/fileManager";
@@ -13,6 +14,9 @@ import { HistoryPlugin } from "@/plugins/history";
 import { IndexPlugin } from "@/plugins/indexView";
 import { LineagePlugin } from "@/plugins/lineage";
 import { CovenantPlugin } from "@/plugins/covenant";
+import { RpcConsolePlugin } from "@/plugins/rpcConsole";
+import { NodeLogsPlugin } from "@/plugins/nodeLogs";
+import { RustyKaspaPlugin } from "@/plugins/rustyKaspa";
 import { PluginManagerPlugin, REQUIRED_PLUGINS } from "@/plugins/pluginManager";
 import { ScriptsPlugin } from "@/plugins/scripts";
 import { SilverPlugin } from "@/plugins/silver";
@@ -25,6 +29,7 @@ import { WithDesktopBar } from "@/shell/DesktopBar";
 import { isDesktopApp } from "@/shell/WindowControls";
 import { installDesktopCloseGuard } from "@/shell/desktopClose";
 import { DialogHost } from "@/shell/DialogHost";
+import { PreferencesDialog } from "@/shell/PreferencesDialog";
 import { confirmDialog } from "@/utils/dialog";
 import { Workbench } from "@/shell/Workbench";
 import { DetachedWorkbench } from "@/shell/DetachedWorkbench";
@@ -43,6 +48,7 @@ function createEngine(): Engine {
   engine.register(new FilesPlugin());
   engine.register(new EnvironmentPlugin());
   engine.register(new ExplorerPlugin());
+  engine.register(new ClusterPlugin());
   engine.register(new AccountsPlugin());
   engine.register(new AssistantPlugin());
   engine.register(new CompilerPlugin());
@@ -53,6 +59,9 @@ function createEngine(): Engine {
   engine.register(new IndexPlugin());
   engine.register(new LineagePlugin());
   engine.register(new CovenantPlugin());
+  engine.register(new RpcConsolePlugin());
+  engine.register(new NodeLogsPlugin());
+  engine.register(new RustyKaspaPlugin());
   engine.register(new TestsPlugin());
   engine.register(new DebugPlugin());
   engine.register(new SettingsPlugin());
@@ -66,7 +75,7 @@ function createEngine(): Engine {
   return engine;
 }
 
-const ACTIVATION_ORDER = ["console", "fileManager", "editor", "files", "silverCompiler", "silverContracts", "deployRun", "scripts", "runHistory", "queryIndex", "environment", "explorer", "accounts", "assistant", "lineage", "covenant", "tests", "debug", "settings", "pluginManager", "vsx"];
+const ACTIVATION_ORDER = ["console", "fileManager", "editor", "files", "silverCompiler", "silverContracts", "deployRun", "scripts", "runHistory", "queryIndex", "environment", "explorer", "cluster", "accounts", "assistant", "lineage", "covenant", "rpcConsole", "nodeLogs", "rustyKaspa", "tests", "debug", "settings", "pluginManager", "vsx"];
 
 export default function App() {
   const engine = useMemo(createEngine, []);
@@ -323,6 +332,7 @@ export default function App() {
           <HomeScreen onOpened={onOpened} />
         </WithDesktopBar>
       )}
+      <PreferencesDialog />
       <DialogHost />
     </EngineContext.Provider>
   );

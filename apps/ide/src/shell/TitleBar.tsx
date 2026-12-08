@@ -1,3 +1,4 @@
+import { usePreferences } from "@/store/preferences";
 import clsx from "clsx";
 import {
   Check,
@@ -251,6 +252,7 @@ export function TitleBar({ onHome, mainRef }: Props) {
           }),
           sep,
           item("Properties", () => setPropertiesOpen(true), { keys: "Alt+Enter" }),
+          item("Preferences…", () => usePreferences.getState().openPreferences(), { keys: "Ctrl+," }),
           sep,
           submenu("Switch Workspace", [
             ...recentWorkspaces.slice(0, 8).map((rw) =>
@@ -354,7 +356,9 @@ export function TitleBar({ onHome, mainRef }: Props) {
           heading(`Zoom · ${zoom}%`),
           item("Zoom in", () => zoomBy(10), { keys: "Ctrl+=", disabled: zoom >= MAX_ZOOM }),
           item("Zoom out", () => zoomBy(-10), { keys: "Ctrl+-", disabled: zoom <= MIN_ZOOM }),
-          item("Reset zoom", () => ide().setZoom(DEFAULT_ZOOM), { keys: "Ctrl+0", disabled: zoom === DEFAULT_ZOOM })
+          item("Reset zoom", () => ide().setZoom(DEFAULT_ZOOM), { keys: "Ctrl+0", disabled: zoom === DEFAULT_ZOOM }),
+          sep,
+          item("Preferences…", () => usePreferences.getState().openPreferences(), { keys: "Ctrl+," })
         ]
       },
       {

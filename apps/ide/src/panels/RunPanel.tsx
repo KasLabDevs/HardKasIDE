@@ -8,10 +8,89 @@ import { groupCovenantChains } from "@/utils/silverRecords";
 import { NodeBusyCover } from "@/shell/NodeOpProgress";
 import { ContractGUI } from "./ContractGUI";
 import { CovenantChainSection } from "./CovenantGUI";
-import { CardGroup } from "./run/CommandCard";
+import { ItemActions } from "./run/ActionBar";
+import { paletteQueryFor } from "./run/actionCatalog";
 import { COVENANT_CARDS, KCC20_CARDS, KCC20_NODE_CARDS, SILVER_CARDS, ZK_CARDS } from "./run/cards";
+import type { CommandSpec } from "./run/commandSpec";
 import { EscrowTab } from "./run/EscrowTab";
+import { COMPILE_RECORD_RE, useCovenantItems, useFileItems, useZkProofItems } from "./run/items";
 import { PaymentsTab } from "./run/PaymentsTab";
+
+const pick = (specs: ReadonlyArray<CommandSpec>, ids: ReadonlyArray<string>) => specs.filter((s) => ids.includes(s.id));
+const rest = (specs: ReadonlyArray<CommandSpec>, ids: ReadonlyArray<string>) => specs.filter((s) => !ids.includes(s.id));
+
+const SILVER_ON_RECORD = ["silver-inspect", "silver-verify", "silver-test"];
+const RECORD_FIELDS = ["record"];
+function SilverActions() {
+  const compiled = useSilver((s) => s.compiled);
+  const items = useFileItems(COMPILE_RECORD_RE, RECORD_FIELDS, [compiled?.recordPath]);
+  return (
+    <ItemActions
+      title="Compile records"
+      noun="compile record"
+      empty="No compile record yet: compile a .sil file and it shows up here."
+      items={items}
+      itemSpecs={pick(SILVER_CARDS, SILVER_ON_RECORD)}
+      otherSpecs={rest(SILVER_CARDS, SILVER_ON_RECORD)}
+      otherTitle="Multisig transaction from a spec"
+      paletteQuery={paletteQueryFor("silver")}
+    />
+  );
+}
+
+function CovenantActions() {
+  const items = useCovenantItems("record");
+  return (
+    <ItemActions
+      title="Covenant actions"
+      noun="covenant"
+      empty="No covenant recorded yet: deploy one above."
+      items={items}
+      itemSpecs={COVENANT_CARDS}
+      paletteQuery={paletteQueryFor("covenants")}
+    />
+  );
+}
+
+const isToken = (contract: string) => /kcc/i.test(contract);
+const KCC20_ON_TOKEN = ["kcc20-transfer", "kcc20-balance"];
+function Kcc20Actions() {
+  const items = useCovenantItems("id", isToken);
+  return (
+    <div className="space-y-4">
+      <ItemActions
+        title="Tokens"
+        note="Deploy a token, transfer it and read balances on the local node through HardKAS's v1 engine (experimental). Signed by the development accounts; mainnet is refused."
+        noun="token"
+        empty="No token deployed in this workspace yet: use Deploy a token below."
+        items={items}
+        itemSpecs={pick(KCC20_NODE_CARDS, KCC20_ON_TOKEN)}
+        otherSpecs={[...rest(KCC20_NODE_CARDS, KCC20_ON_TOKEN), ...KCC20_CARDS]}
+        otherTitle="New token, and off-chain tools (read only)"
+        initialOpen={items.length === 0 ? "kcc20-deploy" : undefined}
+        paletteQuery={paletteQueryFor("kcc20")}
+      />
+    </div>
+  );
+}
+
+const ZK_ON_PROOF = ["zk-proof-inspect", "zk-proof-verify", "zk-proof-verify-math"];
+function ZkActions() {
+  const items = useZkProofItems();
+  return (
+    <ItemActions
+      title="Proofs"
+      note="Inspect and verify Groth16 proofs and RISC Zero receipts, and build the Toccata scripts that lock funds to them. Testnet addresses only: mainnet is refused."
+      noun="proof"
+      empty="No proof file found in the workspace (a .json with proof, groth or zk in its name). The other actions still work."
+      items={items}
+      itemSpecs={pick(ZK_CARDS, ZK_ON_PROOF)}
+      otherSpecs={rest(ZK_CARDS, ZK_ON_PROOF)}
+      otherTitle="Receipts, scripts and rules"
+      paletteQuery={paletteQueryFor("zk")}
+    />
+  );
+}
 
 const TABS: ReadonlyArray<{ id: RunTabId; label: string; icon: typeof Lock }> = [
   { id: "payments", label: "Payments", icon: ArrowRightLeft },
@@ -55,7 +134,7 @@ export function RunPanel() {
             <ContractGUI includeCovenants={false} />
           </div>
           <div className="border-t border-border pt-3">
-            <CardGroup title="Inspect, verify, test" note="Work on a compile record, or plan a multisig transaction from a spec." specs={SILVER_CARDS} />
+            <SilverActions />
           </div>
         </div>
       );
@@ -65,7 +144,7 @@ export function RunPanel() {
         <div className="space-y-4">
           <CovenantChainSection alwaysShowHeader />
           <div className="border-t border-border pt-3">
-            <CardGroup title="Inspect" specs={COVENANT_CARDS} />
+            <CovenantActions />
           </div>
         </div>
       );
@@ -74,33 +153,10 @@ export function RunPanel() {
       body = <EscrowTab />;
       break;
     case "kcc20":
-      body = (
-        <div className="space-y-4">
-          <CardGroup
-            title="On the node (experimental)"
-            note="Deploy a token, transfer it and read balances on the local node through HardKAS's v1 engine (hardkas kcc20 deploy | transfer | balance). Signed by the development accounts; mainnet is refused."
-            specs={KCC20_NODE_CARDS}
-            openFirst
-          />
-          <div className="border-t border-border pt-3">
-            <CardGroup
-              title="Off chain"
-              note="Encode and decode a token state, check a transfer against the leader's rules, read a program artifact. Everything here is read-only."
-              specs={KCC20_CARDS}
-            />
-          </div>
-        </div>
-      );
+      body = <Kcc20Actions />;
       break;
     case "zk":
-      body = (
-        <CardGroup
-          title="Zero-knowledge"
-          note="Inspect and verify Groth16 proofs and RISC Zero receipts, and build the Toccata scripts that lock funds to them. Testnet addresses only: mainnet is refused."
-          specs={ZK_CARDS}
-          openFirst
-        />
-      );
+      body = <ZkActions />;
       break;
   }
 

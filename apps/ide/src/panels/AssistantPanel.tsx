@@ -1253,6 +1253,11 @@ function OAuthSignInSection({
   );
 }
 
+/** The assistant's settings; the Preferences window shows them too. */
+export function AssistantSettings({ onClose }: { onClose: () => void }) {
+  return <Settings onClose={onClose} />;
+}
+
 function Settings({ onClose }: { onClose: () => void }) {
   const engine = useEngine();
   const assistant = engine.get<AssistantPlugin>("assistant");

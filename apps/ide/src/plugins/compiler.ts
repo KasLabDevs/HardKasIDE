@@ -1,3 +1,4 @@
+import { useWorkbenchPrefs } from "@/store/workbenchPrefs";
 import { Hammer } from "lucide-react";
 import { api } from "@/api/client";
 import { Plugin } from "@/engine/engine";
@@ -41,7 +42,10 @@ export interface CompilationResult {
 export class CompilerPlugin extends Plugin {
   view = CompilePanel;
   lastResult: CompilationResult | null = null;
-  autoCompile = false;
+  /** Remembered in the workbench preferences (Preferences > SilverScript compiler and the compiler view). */
+  get autoCompile(): boolean {
+    return useWorkbenchPrefs.getState().autoCompile;
+  }
   private offs: Array<() => void> = [];
   private checkTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private checkSeq = new Map<string, number>();
@@ -219,7 +223,7 @@ export class CompilerPlugin extends Plugin {
   }
 
   setAutoCompile(value: boolean): void {
-    this.autoCompile = value;
+    useWorkbenchPrefs.getState().setAutoCompile(value);
   }
 
   getLastResult(): CompilationResult | null {

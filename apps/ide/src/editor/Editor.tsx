@@ -12,6 +12,7 @@ import { useIde } from "@/store/ide";
 import { openDeployRun } from "@/store/runTab";
 import { useVsx } from "@/store/vsx";
 import { monacoThemeName } from "@/plugins/vsx";
+import { isBuiltinTheme } from "./builtinThemes";
 import { analyzeSilverSymbols, getSilverSymbolHover } from "@/utils/silverLinter";
 import { extractDocumentSymbols } from "@/utils/symbols";
 import { SILVERSCRIPT_ID, getSilverscriptHover, silverscriptCompletions, silverscriptConfiguration, silverscriptMonarch } from "./silverscript";
@@ -40,7 +41,7 @@ export function Editor() {
   const diagCollection = useRef<Monaco.editor.IEditorDecorationsCollection | null>(null);
   const [mounted, setMounted] = useState(0);
   const disposables = useRef<Monaco.IDisposable[]>([]);
-  const themeName = activeVsxTheme ? monacoThemeName(activeVsxTheme) : THEME_NAME;
+  const themeName = activeVsxTheme ? (isBuiltinTheme(activeVsxTheme) ? "hardkas-" + activeVsxTheme.slice("builtin:".length) : monacoThemeName(activeVsxTheme)) : THEME_NAME;
 
   useEffect(() => {
     if (!activeFile || activeFile.startsWith("view:")) useEditorCursor.getState().clear();

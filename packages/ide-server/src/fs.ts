@@ -236,6 +236,15 @@ export async function rename(from: string, to: string, client: FsClient = "user"
   const source = await safeTarget(from, client);
   const target = await safeTarget(to, client);
   if (await containsKeyStore(source)) throw secretError(`${toRelative(source)} (it contains key files)`);
+  // Never replace what is already there: a file would be overwritten for good. The same file under another case
+  // (a case-only rename on Windows or macOS) is not "something already there".
+  const existing = await fs.stat(target).catch(() => null);
+  if (existing) {
+    const src = await fs.stat(source).catch(() => null);
+    if (!src || src.ino !== existing.ino || src.dev !== existing.dev) {
+      throw new FsError(409, "EXISTS", `${toRelative(target)} already exists`);
+    }
+  }
   await fs.mkdir(path.dirname(target), { recursive: true });
   await fs.rename(source, target);
 }

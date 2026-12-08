@@ -15,15 +15,19 @@ import { debugSession } from "./debug.js";
 import { listDevAccountAddresses, listDevAccountNames, revealDevAccountKey } from "./devkeys.js";
 import * as wsfs from "./fs.js";
 import { FsError } from "./fs.js";
+import * as cluster from "./cluster.js";
+import { ClusterError } from "./cluster.js";
 import * as store from "./store.js";
 import { StoreError } from "./store.js";
 import { getCliCatalog } from "./cliCatalog.js";
 import { ensureHardkasConfig, FRONTEND_STACKS, type FrontendStackId, type StarterContractSpec } from "./frontendScaffold.js";
-import { checkSilverSource, cliInfo, createProject, getJob, killJob, listJobs, PROJECT_TEMPLATES, startJob, subscribe, waitForJob } from "./runner.js";
+import { checkSilverSource, cliInfo, createProject, getJob, killJob, listJobs, PROJECT_TEMPLATES, startJob, startTaskJob, subscribe, waitForJob } from "./runner.js";
+import { availableRecentCustom, buildFromBranch, buildFromFolder, loadNodeChoice, NodeChoiceError, pinImage, setNodeChoice, validateBuildRequest } from "./nodeChoice.js";
+import { CargoError, cargoArgs, cargoPackages, runCargo, stopCargo, validateCargoRequest } from "./cargo.js";
 import { refreshProcessPath } from "./pathEnv.js";
 import { checkUpdates } from "./updates.js";
 import { discoverWorkspaceScripts } from "./scripts.js";
-import { closeTerminal, defaultShell, listTerminals, openScriptTerminal, openTerminal, stopTerminal } from "./terminal.js";
+import { closeTerminal, defaultShell, listTerminals, openContainerTerminal, openScriptTerminal, openTerminal, stopTerminal } from "./terminal.js";
 import { readIdeSettings, thirdPartyExtensionsEnabled, writeIdeSettings } from "./ideSettings.js";
 import { currentView, runnerInfo, sendCommand, startSession, stopSession, type DebugCommand, type StartRequest } from "./silverDebug.js";
 import { examplesDir, fetchText, installNpmPlugin, listExamples, loadRegistry, pluginsRoot, readStatic, searchNpmPlugins } from "./plugins.js";
@@ -102,6 +106,9 @@ app.use(
 app.use("/api/*", bodyLimit({ maxSize: 16 * 1024 * 1024, onError: (c) => c.json({ ok: false, code: "BODY_TOO_LARGE", message: "request body over 16 MB" }, 413) }));
 
 app.onError((error, c) => {
+  if (error instanceof ClusterError) {
+    return c.json({ ok: false, code: error.code, message: error.message }, error.status as 400);
+  }
   if (error instanceof StoreError) {
     return c.json({ ok: false, code: error.code, message: error.message }, error.status as 400);
   }
@@ -388,6 +395,8 @@ app.get(
     const rawCwd = c.req.query("cwd") || undefined;
     const scriptName = c.req.query("script") || undefined;
     const pkgDir = c.req.query("pkgDir") || undefined;
+    // A shell inside a node's container (the node details' Terminal tab) instead of one on this machine.
+    const container = c.req.query("container") || undefined;
     const jsonMode = c.req.query("events") === "json";
     let session: ReturnType<typeof openTerminal> | null = null;
     let closed = false;
@@ -411,7 +420,10 @@ app.get(
             return;
           }
           try {
-            if (scriptName) {
+            if (container) {
+              if (!cluster.isNodeName(container)) throw new Error("not a node of this IDE (the HardKAS node or an extra node)");
+              session = openContainerTerminal({ container, cols, rows });
+            } else if (scriptName) {
               session = await openScriptTerminal({ pkgDir, script: scriptName, cols, rows });
             } else {
               const cwd = resolveSafeCwd(rawCwd);
@@ -943,6 +955,51 @@ app.post("/api/debug/command", async (c) => {
   }
 });
 
+// ---------------------------------------------------------------- cluster of extra local nodes (Docker)
+// Only with a custom node (your own rusty-kaspa): extra nodes run that same image next to the HardKAS node. With the
+// official node the cluster is only read (status, logs), and adding is refused.
+
+async function customImageOrThrow(): Promise<string> {
+  const choice = await loadNodeChoice();
+  if (choice.kind !== "custom") throw new ClusterError(409, "CLUSTER_CUSTOM_NODE_ONLY", "Extra nodes are only for a custom node (your own rusty-kaspa). Choose one in Preferences, Kaspa node.");
+  return choice.image;
+}
+
+app.get("/api/cluster", async (c) => {
+  const choice = await loadNodeChoice();
+  return c.json({ ok: true, custom: choice.kind === "custom", ...(await cluster.status()) });
+});
+
+app.get("/api/cluster/inspect", async (c) => c.json({ ok: true, node: await cluster.inspectNode(String(c.req.query("name") ?? "")) }));
+
+app.get("/api/cluster/events", async (c) => c.json({ ok: true, ...(await cluster.events(String(c.req.query("name") ?? ""))) }));
+
+app.get("/api/cluster/logs",async (c) => c.json({ ok: true, text: await cluster.logs(String(c.req.query("name") ?? ""), Number(c.req.query("tail")) || 200) }));
+
+app.post("/api/cluster/add", async (c) => {
+  if (!localOnly(c)) return c.json({ ok: false, code: "FORBIDDEN", message: "forbidden origin" }, 403);
+  const body = (await c.req.json().catch(() => ({}))) as { count?: number };
+  const image = await customImageOrThrow();
+  return c.json({ ok: true, added: await cluster.addNodes(Number(body.count) || 1, image) });
+});
+
+app.post("/api/cluster/scale", async (c) => {
+  if (!localOnly(c)) return c.json({ ok: false, code: "FORBIDDEN", message: "forbidden origin" }, 403);
+  const body = (await c.req.json().catch(() => ({}))) as { replicas?: number };
+  const replicas = Number(body.replicas ?? 0);
+  // Removing every extra node is always allowed (it cleans up after switching back to the official node).
+  const image = replicas > 0 ? await customImageOrThrow() : "";
+  return c.json({ ok: true, ...(await cluster.scale(replicas, image)) });
+});
+
+app.post("/api/cluster/node", async (c) => {
+  if (!localOnly(c)) return c.json({ ok: false, code: "FORBIDDEN", message: "forbidden origin" }, 403);
+  const body = (await c.req.json().catch(() => ({}))) as { name?: string; action?: "start" | "stop" | "restart" | "remove" };
+  if (!body.name || !body.action || !["start", "stop", "restart", "remove"].includes(body.action)) return c.json({ ok: false, code: "BAD_REQUEST", message: "name and action are required" }, 400);
+  await cluster.nodeAction(body.name, body.action);
+  return c.json({ ok: true });
+});
+
 // ---------------------------------------------------------------- query store (HardKAS's SQLite index), read-only
 
 app.get("/api/store/health", async (c) => c.json({ ok: true, ...(await store.health()) }));
@@ -1057,6 +1114,34 @@ app.get("/api/node/blocks", async (c) => {
   return c.json({ ok: true, exists: true, running: state.out.trim() === "true", blocks: found.slice(-limit).reverse(), windowBlocks, perSecond, routeFull });
 });
 
+// The Local node's own log, for the Node logs view: `docker logs` of HardKas' node container, read in pieces (the
+// first call takes the last `tail` lines, later calls what came after `since`). Read-only; only a container whose
+// name is HardKas' node naming (hardkas-kaspad-…) is ever read.
+const NODE_CONTAINER = process.env.HARDKAS_NODE_CONTAINER ?? "hardkas-kaspad-toccata-v2";
+app.get("/api/node/logs", async (c) => {
+  const name = c.req.query("container") || NODE_CONTAINER;
+  // The HardKAS node, or an extra node of the IDE's cluster (hardkas-ide-n<N>).
+  if (!/^(hardkas-kaspad-[a-z0-9][a-z0-9-]{0,62}|hardkas-ide-n\d{1,2})$/.test(name)) return c.json({ ok: false, code: "BAD_REQUEST", message: "not a HardKas node container" }, 400);
+  const since = c.req.query("since");
+  if (since !== undefined && !/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(since)) return c.json({ ok: false, code: "BAD_REQUEST", message: "since must be a docker timestamp" }, 400);
+  const tail = Math.min(5000, Math.max(1, Number(c.req.query("tail") ?? 500) || 500));
+  const state = await docker(["inspect", "-f", "{{.State.Running}}|{{.Config.Image}}", name]);
+  if (!state.ok) return c.json({ ok: true, container: name, exists: false, running: false, image: null, lines: [] });
+  const [running = "", image = ""] = state.out.trim().split("|");
+  const res = await docker(["logs", "--timestamps", ...(since ? ["--since", since] : ["--tail", String(tail)]), name], 20000);
+  const lines: Array<{ at: string; level: string; text: string }> = [];
+  for (const raw of `${res.out}\n${res.err}`.split(/\r?\n/)) {
+    const m = /^(\d{4}-\d{2}-\d{2}T[\d:.]+Z) ?(.*)$/.exec(raw);
+    if (!m) continue;
+    // `since` is inclusive: the caller already has the line stamped exactly then
+    if (since && m[1] <= since) continue;
+    const level = /\[\s*(ERROR|WARN|INFO|DEBUG|TRACE)\s*\]/.exec(m[2])?.[1] ?? "INFO";
+    lines.push({ at: m[1], level, text: m[2] });
+  }
+  lines.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  return c.json({ ok: true, container: name, exists: true, running: running === "true", image, lines: lines.slice(-tail) });
+});
+
 // Start or stop the existing miner container. HardKas creates it on the first `localnet fund` and stops it when
 // funding ends; this just flips that container, so the node gets blocks (or stops being flooded) on demand.
 app.post("/api/node/miner", async (c) => {
@@ -1106,6 +1191,98 @@ app.post("/api/node/reset", async (c) => {
     if (error instanceof LocalNodeError) return c.json({ ok: false, code: error.code, message: error.message }, error.status as 409);
     throw error;
   }
+});
+
+// Which Kaspa node the Local node runs: the official release (default) or a custom build (an image, or one built here
+// from a git branch). Saved for the machine; every `hardkas` the IDE runs gets it as HARDKAS_KASPAD_IMAGE. Choosing does
+// not restart a running node: the panel does that with stop + start, so HardKas starts the chosen image.
+app.get("/api/node/choice", async (c) => c.json({ ok: true, choice: await loadNodeChoice() }));
+app.get("/api/node/recent", async (c) => c.json({ ok: true, recent: await availableRecentCustom() }));
+app.post("/api/node/choice", async (c) => {
+  if (!localOnly(c)) return c.json({ ok: false, code: "FORBIDDEN", message: "forbidden origin" }, 403);
+  const body = (await c.req.json().catch(() => ({}))) as { kind?: string; image?: string };
+  try {
+    if (body.kind === "official") return c.json({ ok: true, choice: await setNodeChoice({ kind: "official" }) });
+    // A custom node used before (a build is not built again): only one Docker still has.
+    if (body.kind === "recent" && typeof body.image === "string") {
+      const entry = (await availableRecentCustom()).find((r) => r.image === body.image);
+      if (!entry) return c.json({ ok: false, code: "NOT_FOUND", message: "That custom node is no longer on this machine. Build it again." }, 404);
+      return c.json({ ok: true, choice: await setNodeChoice({ ...entry, chosenAt: new Date().toISOString() }) });
+    }
+    if (body.kind === "image" && typeof body.image === "string") {
+      const image = await pinImage(body.image);
+      return c.json({ ok: true, choice: await setNodeChoice({ kind: "custom", image, source: "image", label: body.image.trim(), chosenAt: new Date().toISOString() }) });
+    }
+    return c.json({ ok: false, code: "BAD_REQUEST", message: "kind must be official, or image with an image reference" }, 400);
+  } catch (error) {
+    if (error instanceof NodeChoiceError) return c.json({ ok: false, code: error.code, message: error.message }, error.status as 400);
+    throw error;
+  }
+});
+app.post("/api/node/build", async (c) => {
+  if (!localOnly(c)) return c.json({ ok: false, code: "FORBIDDEN", message: "forbidden origin" }, 403);
+  const body = (await c.req.json().catch(() => ({}))) as { repo?: string; branch?: string; folder?: string };
+  try {
+    // A rusty-kaspa folder on this machine (changes not pushed anywhere), or a repository and branch.
+    if (typeof body.folder === "string" && body.folder.trim() !== "") {
+      const folder = body.folder.trim();
+      if (!path.isAbsolute(folder)) return c.json({ ok: false, code: "BAD_FOLDER", message: "Give the full path of your rusty-kaspa folder." }, 400);
+      const job = startTaskJob("docker", ["build", folder], folder, async (log) => {
+        const built = await buildFromFolder(folder, log);
+        const choice = await setNodeChoice({ kind: "custom", image: built.image, source: "build", label: `${built.folder} (${built.branch})`, folder: built.folder, branch: built.branch, chosenAt: new Date().toISOString() });
+        log("stdout", `\nThe Local node will now run this build. Restart the node to use it.\n`);
+        return { ok: true, choice };
+      });
+      return c.json({ ok: true, job });
+    }
+    const req = validateBuildRequest(body.repo, body.branch);
+    const job = startTaskJob("docker", ["build", req.context], getRoot() ?? os.homedir(), async (log) => {
+      const built = await buildFromBranch(req.repo, req.branch, log);
+      const choice = await setNodeChoice({ kind: "custom", image: built.image, source: "build", label: `${built.repo}#${built.branch}`, repo: built.repo, branch: built.branch, chosenAt: new Date().toISOString() });
+      log("stdout", `\nThe Local node will now run this build. Restart the node to use it.\n`);
+      return { ok: true, choice };
+    });
+    return c.json({ ok: true, job });
+  } catch (error) {
+    if (error instanceof NodeChoiceError) return c.json({ ok: false, code: error.code, message: error.message }, error.status as 400);
+    throw error;
+  }
+});
+
+// `cargo test` / `cargo bench` on the user's own rusty-kaspa checkout (the rusty-kaspa view). Only a rusty-kaspa
+// workspace, only these two commands; the job's log streams like any other job and Stop ends cargo.
+app.get("/api/node/cargo/packages", async (c) => {
+  if (!localOnly(c)) return c.json({ ok: false, code: "FORBIDDEN", message: "forbidden origin" }, 403);
+  try {
+    return c.json({ ok: true, packages: await cargoPackages(String(c.req.query("folder") ?? "")) });
+  } catch (error) {
+    if (error instanceof CargoError) return c.json({ ok: false, code: error.code, message: error.message }, error.status as 400);
+    throw error;
+  }
+});
+app.post("/api/node/cargo", async (c) => {
+  if (!localOnly(c)) return c.json({ ok: false, code: "FORBIDDEN", message: "forbidden origin" }, 403);
+  try {
+    const req = await validateCargoRequest((await c.req.json().catch(() => ({}))) as Record<string, unknown>);
+    let id = "";
+    const job = startTaskJob("cargo", cargoArgs(req), req.folder, async (log) => {
+      await Promise.resolve(); // the job id is known once startTaskJob returns
+      log("stdout", `$ cargo ${cargoArgs(req).join(" ")}${req.targetDir ? `   (CARGO_TARGET_DIR=${req.targetDir})` : ""}\n`);
+      const code = await runCargo(id, req, log);
+      if (code !== 0) throw new Error(`cargo ${req.action} ended with exit code ${code}`);
+      return { ok: true };
+    });
+    id = job.id;
+    return c.json({ ok: true, job });
+  } catch (error) {
+    if (error instanceof CargoError) return c.json({ ok: false, code: error.code, message: error.message }, error.status as 400);
+    throw error;
+  }
+});
+app.post("/api/node/cargo/stop", async (c) => {
+  if (!localOnly(c)) return c.json({ ok: false, code: "FORBIDDEN", message: "forbidden origin" }, 403);
+  const body = (await c.req.json().catch(() => ({}))) as { job?: string };
+  return c.json({ ok: true, stopped: typeof body.job === "string" && stopCargo(body.job) });
 });
 
 // The IDE version, from this server's package.json (packages/ide-server, or stage/server in the desktop app). The
@@ -1160,6 +1337,9 @@ app.get("*", async (c) => {
 async function main() {
   // A Finder-launched macOS app (and a desktop app started before Node was installed) has a short or stale PATH.
   await refreshProcessPath();
+  // which Kaspa node the Local node runs (official unless the user chose a custom build): every `hardkas` gets it
+  const nodeChoice = await loadNodeChoice();
+  if (nodeChoice.kind === "custom") console.error(`[ide-server] Local node: CUSTOM build ${nodeChoice.label} (${nodeChoice.image})`);
   const argv = process.argv.slice(2);
   const wsIndex = argv.indexOf("--workspace");
   const initial = wsIndex >= 0 ? argv[wsIndex + 1] : process.env.HARDKAS_IDE_WORKSPACE;

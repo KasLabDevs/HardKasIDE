@@ -1,8 +1,11 @@
+import { useEffect } from "react";
 import clsx from "clsx";
 import { ListTree, PanelLeft, Settings, Sparkles, TerminalSquare } from "lucide-react";
 import { useEngine, useEngineVersion } from "@/engine/context";
 import type { Plugin } from "@/engine/engine";
 import { useIde, VIEW_PREFIX } from "@/store/ide";
+import { isCustomNode, useNodeChoice } from "@/store/nodeChoice";
+import { usePreferences } from "@/store/preferences";
 
 const PINNED_BOTTOM_PLUGINS = new Set(["assistant", "settings"]);
 /** Plugins that belong with the files rather than with HardKas when their profile says no `group` (external ones, older ones). */
@@ -27,7 +30,12 @@ export function IconRail() {
   const assistantPlugin = allSidePlugins.find((p) => p.profile.name === "assistant");
   const settingsPlugin = allSidePlugins.find((p) => p.profile.name === "settings");
   const revealPlugin = useIde((s) => s.revealPlugin);
-  const mainViews = engine.listByLocation("mainPanel");
+  // The RPC console exists only for a custom node: HardKas refuses `rpc call` with the official one.
+  const customNode = useNodeChoice((s) => isCustomNode(s.choice));
+  useEffect(() => {
+    void useNodeChoice.getState().load();
+  }, []);
+  const mainViews = engine.listByLocation("mainPanel").filter((p) => p.profile.name !== "rpcConsole" || customNode);
   const openView = useIde((s) => s.openView);
   const activeFile = useIde((s) => s.activeFile);
   const sidebarOpen = useIde((s) => s.sidebarOpen);
@@ -36,6 +44,8 @@ export function IconRail() {
   const setOutlineOpen = useIde((s) => s.setOutlineOpen);
   const terminalOpen = useIde((s) => s.terminalOpen);
   const setTerminalOpen = useIde((s) => s.setTerminalOpen);
+  const prefsOpen = usePreferences((s) => s.open);
+  const openPreferences = usePreferences((s) => s.openPreferences);
 
   const sideToggleState = (p: Plugin) => {
     const dock = docks[p.profile.name] ?? "left";
@@ -66,7 +76,11 @@ export function IconRail() {
     };
     return { isActive, where, toggle };
   };
-  const mainViewState = (p: Plugin) => ({ isActive: activeFile === `${VIEW_PREFIX}${p.profile.name}`, where: "", toggle: () => openView(p.profile.name, p.profile.displayName) });
+  // Node logs opens inside the node (its details, Logs tab), so the rail asks the plugin instead of opening a tab of its own.
+  const mainViewState = (p: Plugin) =>
+    p.profile.name === "nodeLogs"
+      ? { isActive: false, where: "", toggle: () => void engine.call("nodeLogs", "open") }
+      : { isActive: activeFile === `${VIEW_PREFIX}${p.profile.name}`, where: "", toggle: () => openView(p.profile.name, p.profile.displayName) };
 
   const isWorkspace = (p: Plugin) => (p.profile.group ?? (WORKSPACE_PLUGINS.has(p.profile.name) ? "workspace" : "hardkas")) === "workspace";
   type Entry = { plugin: Plugin; state: { isActive: boolean; where: string; toggle: () => void }; tab: boolean };
@@ -121,7 +135,8 @@ export function IconRail() {
         <RailToggle on={sidebarOpen} onClick={() => setSidebarOpen(!sidebarOpen)} onLabel="Hide primary side bar" offLabel="Show primary side bar" keys="Ctrl+B" icon={<PanelLeft size={17} />} />
         <RailToggle on={outlineOpen} onClick={() => setOutlineOpen(!outlineOpen)} onLabel="Hide Outline" offLabel="Show Outline" icon={<ListTree size={17} />} />
         <RailToggle on={terminalOpen} onClick={() => setTerminalOpen(!terminalOpen)} onLabel="Hide console / terminal" offLabel="Show console / terminal" keys="Ctrl+J" icon={<TerminalSquare size={17} />} />
-        {settingsPlugin && renderBottomPlugin(settingsPlugin, Settings)}
+        {/* Preferences open in a window of their own, like Eclipse Window > Preferences */}
+        {settingsPlugin && <RailToggle on={prefsOpen} onClick={() => openPreferences()} onLabel="Preferences" offLabel="Preferences" keys="Ctrl+," icon={<Settings size={17} />} />}
       </div>
     </nav>
   );

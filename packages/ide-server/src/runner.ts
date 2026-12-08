@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureHardkasConfig, ensureWorkspaceBase, FRONTEND_STACKS, scaffoldFrontend, type FrontendStackId, type StarterContractSpec } from "./frontendScaffold.js";
 import { getRoot, exists, isTrusted, requireTrusted, trustFolder, WorkspaceError } from "./workspace.js";
+import { currentNodeChoice, hardkasNodeEnv } from "./nodeChoice.js";
 
 const IDE_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
@@ -61,7 +62,7 @@ export async function cliInfo(cwd: string, force = false): Promise<CliInfo> {
     return new Promise((resolve) => {
       let out = "";
       let err = "";
-      const child = spawn(...shellSpawnArgs(resolved.command, [...resolved.prefix, "--version"], resolved.shell), { cwd, shell: resolved.shell, env: { ...process.env, NO_COLOR: "1" }, windowsHide: true });
+      const child = spawn(...shellSpawnArgs(resolved.command, [...resolved.prefix, "--version"], resolved.shell), { cwd, shell: resolved.shell, env: { ...hardkasNodeEnv(currentNodeChoice(), process.env), NO_COLOR: "1" }, windowsHide: true });
       const timer = setTimeout(() => child.kill(), 60_000); // npx may download the package the first time
       child.stdout.on("data", (c: Buffer) => (out += c.toString("utf8")));
       child.stderr.on("data", (c: Buffer) => (err += c.toString("utf8")));
@@ -266,7 +267,7 @@ export async function startJob(options: RunOptions): Promise<Job> {
     child = spawn(...shellSpawnArgs(command, args, shell), {
       cwd,
       shell,
-      env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1", HARDKAS_ROOT: cwd },
+      env: { ...hardkasNodeEnv(currentNodeChoice(), process.env), FORCE_COLOR: "0", NO_COLOR: "1", HARDKAS_ROOT: cwd },
       windowsHide: true
     });
   } catch (error) {
@@ -376,6 +377,35 @@ function trimJobs(): void {
   }
 }
 
+/**
+ * A job the server runs itself (not a `hardkas` command), with the same log stream and status as any other: the custom
+ * node build (`docker build`). `task` writes its output through `log` and resolves with a result, or throws to fail.
+ */
+export function startTaskJob(command: string, args: string[], cwd: string, task: (log: (stream: "stdout" | "stderr", text: string) => void) => Promise<unknown>): Job {
+  const id = `job_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const job: Job = { id, command, args, cwd, status: "running", exitCode: null, startedAt: new Date().toISOString(), endedAt: null, events: [], stdout: "", stderr: "", result: null };
+  const emitter = new EventEmitter();
+  jobs.set(id, job);
+  emitters.set(id, emitter);
+  trimJobs();
+  const log = (stream: "stdout" | "stderr", text: string) => {
+    if (stream === "stdout") job.stdout += text;
+    else job.stderr += text;
+    const event: JobEvent = { type: stream, data: text, at: new Date().toISOString() };
+    job.events.push(event);
+    emitter.emit("event", event);
+  };
+  void task(log).then(
+    (result) => {
+      finish(job, emitter, 0, null);
+      // finish() parses stdout as the result; this job's result is what the task returned
+      job.result = result ?? null;
+    },
+    (error) => finish(job, emitter, 1, error instanceof Error ? error.message : String(error))
+  );
+  return job;
+}
+
 export function getJob(id: string): Job | undefined {
   return jobs.get(id);
 }
@@ -460,7 +490,7 @@ function runSubprocessToJob(
       child = spawn(...shellSpawnArgs(command, args, shell), {
         cwd,
         shell,
-        env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1", HARDKAS_ROOT: cwd },
+        env: { ...hardkasNodeEnv(currentNodeChoice(), process.env), FORCE_COLOR: "0", NO_COLOR: "1", HARDKAS_ROOT: cwd },
         windowsHide: true
       });
     } catch (error) {
@@ -740,7 +770,7 @@ export async function checkSilverSource(options: SilverCheckOptions): Promise<Si
       const child = spawn(...shellSpawnArgs(resolved.command, cliArgs, resolved.shell), {
         cwd,
         shell: resolved.shell,
-        env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1", HARDKAS_ROOT: cwd },
+        env: { ...hardkasNodeEnv(currentNodeChoice(), process.env), FORCE_COLOR: "0", NO_COLOR: "1", HARDKAS_ROOT: cwd },
         windowsHide: true
       });
       const finishCheck = (res: SilverCheckResult) => {

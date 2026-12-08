@@ -9,6 +9,8 @@ import type { EditorPlugin } from "@/plugins/editor";
 import type { EnvironmentPlugin } from "@/plugins/environment";
 import type { LineagePlugin } from "@/plugins/lineage";
 import { DEFAULT_ZOOM, useIde } from "@/store/ide";
+import { RUN_ACTIONS, RUN_TAB_LABELS } from "@/panels/run/actionCatalog";
+import { openRunAction } from "@/store/runAction";
 import { openDeployRun } from "@/store/runTab";
 import { useScripts } from "@/store/scripts";
 import { useSearch } from "@/store/search";
@@ -186,6 +188,14 @@ export function CommandPalette() {
           void useUpdates.getState().check(true);
         }
       },
+      // Every action of Deploy & Run: opens the panel on its tab with that action open, filled in from what is picked there.
+      ...RUN_ACTIONS.map<PaletteItem>(({ tab, spec }) => ({
+        id: `run:${spec.id}`,
+        kind: "command",
+        title: `${RUN_TAB_LABELS[tab]}: ${spec.title}`,
+        hint: `hardkas ${spec.words.join(" ")}`,
+        run: () => openRunAction(tab, spec.id)
+      })),
       ...scriptPackages.flatMap((pkg) =>
         pkg.scripts.map<PaletteItem>((script) => ({
           id: `script:${pkg.id}:${script.name}`,

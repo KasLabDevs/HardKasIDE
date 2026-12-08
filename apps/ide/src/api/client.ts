@@ -96,6 +96,26 @@ export interface JobSummary {
   result: unknown;
 }
 
+/** Which Kaspa node the Local node runs (server `nodeChoice.ts`). */
+export interface NodeLogLine {
+  /** Docker's timestamp of the line (RFC 3339, nanoseconds). */
+  at: string;
+  level: "ERROR" | "WARN" | "INFO" | "DEBUG" | "TRACE" | string;
+  text: string;
+}
+
+export interface NodeLogs {
+  container: string;
+  exists: boolean;
+  running: boolean;
+  image: string | null;
+  lines: NodeLogLine[];
+}
+
+export type NodeChoice =
+  | { kind: "official" }
+  | { kind: "custom"; image: string; source: "image" | "build"; label: string; repo?: string; branch?: string; folder?: string; chosenAt: string };
+
 export interface JobDetail extends JobSummary {
   stdout: string;
   stderr: string;
@@ -380,7 +400,30 @@ export function withTabQuery(path: string): string {
 /** fetch failed before any HTTP answer: the IDE server is not running (or restarting). */
 export const SERVER_UNREACHABLE = "SERVER_UNREACHABLE";
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+/** One reopen at a time, shared by every request that found the server without this tab's workspace. */
+let rebinding: Promise<boolean> | null = null;
+
+/**
+ * The server keeps each tab's open folder in memory, so a restart of the server forgets it and every call answers
+ * NO_WORKSPACE while the page still shows the project. The tab remembers its folder: open it again, once, and retry.
+ */
+function rebindWorkspace(): Promise<boolean> {
+  const root = getSavedTabWorkspace();
+  if (!root) return Promise.resolve(false);
+  rebinding ??= fetch("/api/workspace/open", {
+    method: "POST",
+    headers: { "content-type": "application/json", ...tabHeaders() },
+    body: JSON.stringify({ path: root })
+  })
+    .then((r) => r.ok)
+    .catch(() => false)
+    .finally(() => {
+      rebinding = null;
+    });
+  return rebinding;
+}
+
+async function request<T>(path: string, init?: RequestInit, retried = false): Promise<T> {
   let response: Response;
   try {
     response = await fetch(path, {
@@ -404,6 +447,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!response.ok || (body && typeof body === "object" && (body as { ok?: boolean }).ok === false)) {
     const err = (body ?? {}) as Partial<ApiError>;
+    if (err.code === "NO_WORKSPACE" && !retried && !path.startsWith("/api/workspace/") && (await rebindWorkspace())) return request<T>(path, init, true);
     throw new IdeApiError(err.code ?? "HTTP_ERROR", err.message ?? response.statusText, response.status);
   }
   return body as T;
@@ -499,8 +543,12 @@ export const api = {
     ): Promise<{ status: JobSummary["status"]; exitCode: number | null; result: unknown }> =>
       new Promise((resolve, reject) => {
         const source = new EventSource(withTabQuery(`/api/jobs/${id}/stream`));
+        let received = false;
         for (const type of ["stdout", "stderr", "error"] as const) {
-          source.addEventListener(type, (e) => onEvent(type, (e as MessageEvent).data as string));
+          source.addEventListener(type, (e) => {
+            received = true;
+            onEvent(type, (e as MessageEvent).data as string);
+          });
         }
         source.addEventListener("done", (e) => {
           source.close();
@@ -508,7 +556,17 @@ export const api = {
         });
         source.onerror = () => {
           source.close();
-          reject(new Error("job stream closed unexpectedly"));
+          // A job that ended before the stream opened (a quick failure) closes it at once: read how it ended instead.
+          request<{ job: JobDetail }>(`/api/jobs/${id}`)
+            .then(({ job }) => {
+              if (job.status === "running") throw new Error("running");
+              if (!received) {
+                if (job.stdout) onEvent("stdout", job.stdout);
+                if (job.stderr) onEvent("stderr", job.stderr);
+              }
+              resolve({ status: job.status, exitCode: job.exitCode, result: job.result });
+            })
+            .catch(() => reject(new Error("job stream closed unexpectedly")));
         };
       })
   },
@@ -723,7 +781,37 @@ export const api = {
      * simnet dev keystores to `backupDir` and copies `accounts.real.json` there (it stays in place). No container is removed.
      */
     reset: () =>
-      request<{ ok: true; wiped: string[]; moved: string[]; copied: string[]; backupDir: string | null; containersRemoved: boolean }>("/api/node/reset", { method: "POST" })
+      request<{ ok: true; wiped: string[]; moved: string[]; copied: string[]; backupDir: string | null; containersRemoved: boolean }>("/api/node/reset", { method: "POST" }),
+    /** The node container's log: the last `tail` lines, or what came after `since` (a docker timestamp). */
+    logs: (opts: { since?: string; tail?: number; container?: string } = {}) => {
+      const q = new URLSearchParams();
+      if (opts.since) q.set("since", opts.since);
+      if (opts.tail) q.set("tail", String(opts.tail));
+      if (opts.container) q.set("container", opts.container);
+      return request<NodeLogs>(`/api/node/logs?${q.toString()}`);
+    },
+    /** What happened to a node's container: created, started, stopped, died, restarted (the node details' Events tab). */
+    events: (name: string) =>
+      request<{ events: Array<{ at: string; action: string; exitCode?: number; detail?: string }>; partial: boolean; restarts: number }>(
+        `/api/cluster/events?name=${encodeURIComponent(name)}`
+      ),
+    /** Which Kaspa node the Local node runs: the official release, or a custom build (pinned image). */
+    choice: () => request<{ choice: NodeChoice }>("/api/node/choice").then((r) => r.choice),
+    /** Back to the official node, or a custom image (the server pulls it if needed and pins it by digest). */
+    /** Custom nodes used before that Docker still has (newest first): picked again without building them again. */
+    recent: () => request<{ recent: Array<Extract<NodeChoice, { kind: "custom" }>> }>("/api/node/recent").then((r) => r.recent),
+    choose: (body: { kind: "official" } | { kind: "image"; image: string } | { kind: "recent"; image: string }) =>
+      request<{ choice: NodeChoice }>("/api/node/choice", { method: "POST", body: JSON.stringify(body) }).then((r) => r.choice),
+    /** Builds kaspad from a git branch with rusty-kaspa's Dockerfile, as a job; on success it becomes the choice. */
+    build: (repo: string, branch: string) => request<{ job: JobSummary }>("/api/node/build", { method: "POST", body: JSON.stringify({ repo, branch }) }).then((r) => r.job),
+    /** Builds the node from a rusty-kaspa folder on this machine (changes nobody pushed). */
+    buildFolder: (folder: string) => request<{ job: JobSummary }>("/api/node/build", { method: "POST", body: JSON.stringify({ folder }) }).then((r) => r.job),
+    cargo: {
+      packages: (folder: string) => request<{ packages: string[] }>(`/api/node/cargo/packages?folder=${encodeURIComponent(folder)}`).then((r) => r.packages),
+      run: (req: { folder: string; action: "test" | "bench"; pkg: string; filter: string; targetDir: string }) =>
+        request<{ job: JobSummary }>("/api/node/cargo", { method: "POST", body: JSON.stringify(req) }).then((r) => r.job),
+      stop: (job: string) => request<{ stopped: boolean }>("/api/node/cargo/stop", { method: "POST", body: JSON.stringify({ job }) }).then((r) => r.stopped)
+    }
   },
   vsx: {
     search: (q: string, size = 24) => request<{ total: number; hits: import("@/store/vsx").VsxSearchHit[] }>(`/api/vsx/search?q=${encodeURIComponent(q)}&size=${size}`),

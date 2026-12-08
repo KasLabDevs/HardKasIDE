@@ -23,7 +23,8 @@ import {
   TerminalSquare,
   Trash2
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { create } from "zustand";
 import { api, type TreeNode } from "@/api/client";
 import { FileIcon } from "@/components/FileIcon";
 import { useEngine } from "@/engine/context";
@@ -36,15 +37,119 @@ import { openDeployRun } from "@/store/runTab";
 import { copyText } from "@/utils/clipboard";
 import { confirmDialog, promptDialog } from "@/utils/dialog";
 import { hardkasNote, hiddenNote } from "@/utils/hardkasNotes";
+import { groupRuns, PAGE as RUN_PAGE, runDate, type RunGroup } from "@/utils/runGroups";
+import { useWorkbenchPrefs } from "@/store/workbenchPrefs";
+import { EMPTY_SELECTION, planMove, selectOnClick, topLevelPaths, undoMoves, type PlannedMove, type TreeSelection } from "@/utils/treeSelection";
+import type { Engine } from "@/engine/engine";
 
-const SHOW_HIDDEN_KEY = "hardkas-ide.explorer-show-hidden";
+/** The rows selected in the Explorer (Ctrl/Cmd + click, Shift + click), shared by every row of the tree. */
+const useTreeSelection = create<TreeSelection & { set: (s: TreeSelection) => void }>((set) => ({
+  ...EMPTY_SELECTION,
+  set: (s) => set({ paths: s.paths, anchor: s.anchor })
+}));
 
-function loadShowHidden(): boolean {
-  try {
-    return localStorage.getItem(SHOW_HIDDEN_KEY) === "1";
-  } catch {
-    return false;
+/** Every row on screen, top to bottom: what a Shift + click range runs over. */
+function visibleRows(from: Element): string[] {
+  const tree = from.closest('[role="tree"]');
+  return tree ? Array.from(tree.querySelectorAll<HTMLElement>("[data-tree-path]")).map((el) => el.dataset.treePath ?? "") : [];
+}
+
+async function deletePaths(engine: Engine, paths: string[]): Promise<void> {
+  const top = topLevelPaths(paths);
+  if (top.length === 0) return;
+  const list = top.slice(0, 10).join("\n") + (top.length > 10 ? `\n… and ${top.length - 10} more` : "");
+  const what = top.length === 1 ? top[0] : `these ${top.length} items`;
+  if (!(await confirmDialog(`Delete ${what}?\n\n${list}`, { title: "Delete Resources", confirmLabel: "Delete", danger: true }))) return;
+  const failed: string[] = [];
+  for (const p of top) {
+    try {
+      await engine.call("fileManager", "remove", p);
+    } catch (e) {
+      failed.push(`${p}: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
+  useTreeSelection.getState().set(EMPTY_SELECTION);
+  if (failed.length > 0) useIde.getState().setStatus(`Not deleted: ${failed.join("; ")}`);
+}
+
+const parentOf = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
+
+/** The last move made in the Explorer (drag and drop or "Move to folder…"): what Ctrl + Z in the Explorer puts back. */
+let lastMove: PlannedMove[] | null = null;
+
+async function renameAll(engine: Engine, moves: PlannedMove[], failed: string[]): Promise<PlannedMove[]> {
+  const done: PlannedMove[] = [];
+  for (const m of moves) {
+    try {
+      await engine.call("fileManager", "rename", m.from, m.to);
+      done.push(m);
+    } catch (e) {
+      failed.push(`${m.from}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  return done;
+}
+
+/** Moves `paths` into `folder` ("" = project root); the moved rows stay selected and Ctrl + Z can put them back. */
+async function moveInto(engine: Engine, paths: string[], folder: string): Promise<void> {
+  const { moves, refused } = planMove(paths, folder);
+  const failed = [...refused];
+  const done = await renameAll(engine, moves, failed);
+  useTreeSelection.getState().set(done.length > 0 ? { paths: done.map((m) => m.to), anchor: done[0].to } : EMPTY_SELECTION);
+  if (done.length > 0) lastMove = done;
+  const status = useIde.getState().setStatus;
+  if (failed.length > 0) {
+    // the status bar is overwritten within seconds: a refusal waits in a dialog until it is read
+    status(`Not moved: ${failed.join("; ")}`);
+    const moved = done.length > 0 ? `\n\nMoved: ${done.length} item(s); Ctrl+Z in the Explorer undoes it.` : "";
+    void confirmDialog(`Not moved:\n\n${failed.join("\n")}${moved}`, { title: "Move", confirmLabel: "OK", cancelLabel: "Close" });
+  } else if (done.length > 0) status(`Moved ${done.length === 1 ? done[0].from : `${done.length} items`} to ${folder || "the project root"}. Ctrl+Z in the Explorer undoes it.`);
+}
+
+async function undoLastMove(engine: Engine): Promise<void> {
+  const moved = lastMove;
+  if (!moved) return;
+  lastMove = null;
+  const failed: string[] = [];
+  const back = await renameAll(engine, undoMoves(moved), failed);
+  useTreeSelection.getState().set(back.length > 0 ? { paths: back.map((m) => m.to), anchor: back[0].to } : EMPTY_SELECTION);
+  useIde.getState().setStatus(failed.length > 0 ? `Not put back: ${failed.join("; ")}` : `Move undone: ${back.length === 1 ? `${back[0].to} is` : `${back.length} items are`} back where they were.`);
+  if (failed.length > 0) void confirmDialog(`Not put back:\n\n${failed.join("\n")}`, { title: "Undo move", confirmLabel: "OK", cancelLabel: "Close" });
+}
+
+async function movePaths(engine: Engine, paths: string[]): Promise<void> {
+  const top = topLevelPaths(paths);
+  if (top.length === 0) return;
+  const answer = await promptDialog(`Move ${top.length === 1 ? top[0] : `${top.length} items`} to the folder (empty = project root):`, parentOf(top[0]), { title: "Move", confirmLabel: "Move" });
+  if (answer === null) return;
+  await moveInto(engine, top, answer);
+}
+
+/** What is being dragged in the Explorer, and the folder it would land in: a drag from outside the IDE has no paths. */
+const useTreeDrag = create<{ paths: string[] | null; target: string | null }>(() => ({ paths: null, target: null }));
+
+/** Lets the drop happen only where it moves something; highlights the folder it would land in. */
+function dragOverFolder(e: React.DragEvent, folder: string): void {
+  const { paths, target } = useTreeDrag.getState();
+  if (!paths) return;
+  e.stopPropagation();
+  if (planMove(paths, folder).moves.length === 0) {
+    e.dataTransfer.dropEffect = "none";
+    if (target !== null) useTreeDrag.setState({ target: null });
+    return;
+  }
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "move";
+  if (target !== folder) useTreeDrag.setState({ target: folder });
+}
+
+function dropOnFolder(e: React.DragEvent, engine: Engine, folder: string): void {
+  const { paths } = useTreeDrag.getState();
+  useTreeDrag.setState({ paths: null, target: null });
+  if (!paths) return;
+  e.preventDefault();
+  e.stopPropagation();
+  void moveInto(engine, paths, folder);
 }
 
 interface MenuState {
@@ -62,16 +167,11 @@ export function FilesPanel() {
   const [refreshing, setRefreshing] = useState(false);
   const [collapseSeq, setCollapseSeq] = useState(0);
   // node_modules, dist, coverage, .turbo: listed by the server but kept out of sight until asked for.
-  const [showHidden, setShowHidden] = useState(loadShowHidden);
-  const toggleHidden = () => {
-    const next = !showHidden;
-    setShowHidden(next);
-    try {
-      localStorage.setItem(SHOW_HIDDEN_KEY, next ? "1" : "0");
-    } catch {
-      // not remembered: fine
-    }
-  };
+  // Also in Preferences > Workspace: both change the same setting.
+  const showHidden = useWorkbenchPrefs((s) => s.showHiddenFiles);
+  const setShowHidden = useWorkbenchPrefs((s) => s.setShowHiddenFiles);
+  const toggleHidden = () => setShowHidden(!showHidden);
+  const rootDropTarget = useTreeDrag((s) => s.target === "");
 
   const refresh = async () => {
     setRefreshing(true);
@@ -163,9 +263,28 @@ export function FilesPanel() {
         key={workspace?.root ?? "no-workspace"}
         role="tree"
         aria-label="Workspace files"
-        className="py-1 flex-1"
+        aria-multiselectable="true"
+        className={clsx("py-1 flex-1", rootDropTarget && "bg-accent/10")}
         onContextMenu={(e) => {
           if (e.target === e.currentTarget) openRootContextMenu(e);
+        }}
+        // empty space below the rows is the project root
+        onDragOver={(e) => dragOverFolder(e, "")}
+        onDrop={(e) => dropOnFolder(e, engine, "")}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as globalThis.Node | null)) useTreeDrag.setState({ target: null });
+        }}
+        onKeyDown={(e) => {
+          const sel = useTreeSelection.getState();
+          if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z" && lastMove) {
+            e.preventDefault();
+            void undoLastMove(engine);
+          } else if (e.key === "Delete" && sel.paths.length > 0) {
+            e.preventDefault();
+            void deletePaths(engine, sel.paths);
+          } else if (e.key === "Escape" && sel.paths.length > 1) {
+            sel.set(EMPTY_SELECTION);
+          }
         }}
       >
         {tree.length === 0 && !treeLoaded && workspace?.root && (
@@ -212,7 +331,8 @@ function CollapseFoldersIcon({ size = 14 }: { size?: number }) {
   );
 }
 
-const isInternal = (n: TreeNode) => n.name.startsWith(".") || n.hidden === true;
+// `demo-runs`: the scratch folders a demo server writes per button press; greyed and listed last like `.hardkas`.
+const isInternal = (n: TreeNode) => n.name.startsWith(".") || n.hidden === true || (n.type === "dir" && n.name === "demo-runs");
 
 /** The project's own files first, dot-folders and hidden folders last; hidden folders only when asked for. */
 function sortProjectFirst(nodes: TreeNode[], showHidden = true): TreeNode[] {
@@ -246,6 +366,17 @@ function Node({
   const [open, setOpen] = useState(false);
   const isDir = node.type === "dir";
   const isActive = node.path === activeFile;
+  // highlighted only when several rows are selected: one selected row looks as it always did
+  const selected = useTreeSelection((s) => s.paths.length > 1 && s.paths.includes(node.path));
+  // a folder takes what is dropped on it; a file passes it to its own folder, as in VS Code
+  const dropFolder = isDir && !locked ? node.path : parentOf(node.path);
+  const dropTarget = useTreeDrag((s) => isDir && s.target === node.path);
+  const openTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearOpenTimer = () => {
+    if (openTimer.current) clearTimeout(openTimer.current);
+    openTimer.current = null;
+  };
+  useEffect(() => clearOpenTimer, []);
   const diag = isDir ? folderDiagCounts(countsByFile, node.path) : countsByFile[normalizeDiagPath(node.path)];
   const note = hardkasNote(node.path, locked);
   // A folder the tree did not read (node_modules and what is under it): its children are fetched when it opens.
@@ -291,11 +422,45 @@ function Node({
         tabIndex={0}
         aria-expanded={isDir && !locked ? open : undefined}
         aria-disabled={locked || undefined}
-        aria-selected={isActive}
-        onClick={onActivate}
+        aria-selected={isActive || selected}
+        data-tree-path={node.path}
+        draggable={!locked}
+        onDragStart={(e) => {
+          // dragging a selected row takes the whole selection; any other row goes alone
+          const sel = useTreeSelection.getState();
+          const paths = sel.paths.includes(node.path) ? sel.paths : [node.path];
+          if (!sel.paths.includes(node.path)) sel.set({ paths: [node.path], anchor: node.path });
+          useTreeDrag.setState({ paths, target: null });
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("application/x-hardkas-paths", JSON.stringify(paths));
+        }}
+        onDragEnd={() => useTreeDrag.setState({ paths: null, target: null })}
+        onDragOver={(e) => dragOverFolder(e, dropFolder)}
+        onDragEnter={() => {
+          // a closed folder opens when the drag rests on it
+          if (isDir && !locked && !open && useTreeDrag.getState().paths && !openTimer.current) {
+            openTimer.current = setTimeout(() => {
+              openTimer.current = null;
+              if (useTreeDrag.getState().target === node.path) setOpen(true);
+            }, 700);
+          }
+        }}
+        onDragLeave={clearOpenTimer}
+        onDrop={(e) => {
+          clearOpenTimer();
+          dropOnFolder(e, engine, dropFolder);
+        }}
+        onClick={(e) => {
+          const mods = { shift: e.shiftKey, toggle: e.ctrlKey || e.metaKey };
+          const sel = useTreeSelection.getState();
+          sel.set(selectOnClick(sel, node.path, mods, visibleRows(e.currentTarget)));
+          // Ctrl / Shift + click only selects; a plain click also opens, as before
+          if (!mods.shift && !mods.toggle) onActivate();
+        }}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
+            useTreeSelection.getState().set({ paths: [node.path], anchor: node.path });
             onActivate();
           } else if (isDir && e.key === "ArrowRight" && !open) {
             e.preventDefault();
@@ -312,11 +477,16 @@ function Node({
         onContextMenu={(e) => {
           e.preventDefault();
           e.stopPropagation();
+          // right-click outside the selection selects just that row, as in Eclipse
+          const sel = useTreeSelection.getState();
+          if (!sel.paths.includes(node.path)) sel.set({ paths: [node.path], anchor: node.path });
           onMenu(e.clientX, e.clientY, node);
         }}
         className={clsx(
           "group flex items-center gap-1.5 pr-2 py-0.5 cursor-pointer hover:bg-bg-hover outline-none",
-          isActive && "bg-bg-hover text-fg font-medium",
+          isActive && !selected && "bg-bg-hover text-fg font-medium",
+          selected && "bg-accent/15 text-fg",
+          dropTarget && "bg-accent/25 outline outline-1 outline-accent/60 -outline-offset-1",
           (internal || locked) && "opacity-60",
           locked && "cursor-default"
         )}
@@ -358,9 +528,20 @@ function Node({
             className="absolute top-0 bottom-0 w-px bg-border/80 pointer-events-none"
             style={{ left: 15 + depth * 12 }}
           />
-          {sortProjectFirst(children, showHidden || node.hidden === true || lazy).map((child) => (
-            <Node key={child.path} node={child} depth={depth + 1} collapseSeq={collapseSeq} showHidden={showHidden} onMenu={onMenu} />
-          ))}
+          {(() => {
+            // A folder full of timestamped runs is drawn as one row per kind, newest first, ten at a time.
+            const { plain, groups } = groupRuns(sortProjectFirst(children, showHidden || node.hidden === true || lazy));
+            return (
+              <>
+                {groups.map((g) => (
+                  <RunGroupRow key={g.prefix} group={g} depth={depth + 1} collapseSeq={collapseSeq} showHidden={showHidden} onMenu={onMenu} />
+                ))}
+                {plain.map((child) => (
+                  <Node key={child.path} node={child} depth={depth + 1} collapseSeq={collapseSeq} showHidden={showHidden} onMenu={onMenu} />
+                ))}
+              </>
+            );
+          })()}
           {loadError && (
             <div className="text-error text-[11px] break-words" style={{ paddingLeft: 24 + depth * 12 }}>
               {loadError}
@@ -370,6 +551,73 @@ function Node({
             <div className="text-fg-muted text-[11px]" style={{ paddingLeft: 24 + depth * 12 }}>
               Only the first {loaded.nodes.length} entries are listed.
             </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** One kind of run (`run`, `covenant`, `probe-silver`…): folded, then its runs newest first, ten more at a time. */
+function RunGroupRow({
+  group,
+  depth,
+  collapseSeq,
+  showHidden,
+  onMenu
+}: {
+  group: RunGroup<TreeNode>;
+  depth: number;
+  collapseSeq: number;
+  showHidden: boolean;
+  onMenu: (x: number, y: number, n: TreeNode) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [shown, setShown] = useState(RUN_PAGE);
+  useEffect(() => {
+    if (collapseSeq > 0) setOpen(false);
+  }, [collapseSeq]);
+  const total = group.items.length;
+  const left = total - shown;
+  return (
+    <div role="none">
+      <div
+        role="treeitem"
+        tabIndex={0}
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " " || (e.key === "ArrowRight" && !open) || (e.key === "ArrowLeft" && open)) {
+            e.preventDefault();
+            setOpen((o) => !o);
+          }
+        }}
+        className="flex items-center gap-1.5 pr-2 py-0.5 cursor-pointer hover:bg-bg-hover outline-none"
+        style={{ paddingLeft: 8 + depth * 12 }}
+        title={`${total} folders named ${group.prefix}-<time>, newest first. Only how the list is drawn: nothing is moved.`}
+      >
+        <span className="w-4 flex items-center justify-center text-fg-muted shrink-0">{open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}</span>
+        <span className="truncate flex-1">{group.prefix}</span>
+        <span className="text-[11px] text-fg-muted shrink-0 tabular-nums">
+          {total} · last {runDate(group.items[0].at)}
+        </span>
+      </div>
+      {open && (
+        <div role="group">
+          {group.items.slice(0, shown).map(({ node, at }) => (
+            <div key={node.path} title={`${node.name} · ${runDate(at)}`}>
+              <Node node={node} depth={depth + 1} collapseSeq={collapseSeq} showHidden={showHidden} onMenu={onMenu} />
+            </div>
+          ))}
+          {left > 0 && (
+            <button
+              type="button"
+              onClick={() => setShown((s) => s + RUN_PAGE)}
+              className="text-[11px] text-accent hover:underline cursor-pointer py-0.5"
+              style={{ paddingLeft: 24 + (depth + 1) * 12 }}
+            >
+              Show {Math.min(RUN_PAGE, left)} more ({left} left)
+            </button>
           )}
         </div>
       )}
@@ -400,6 +648,8 @@ function ContextMenu({ menu, onClose }: { menu: MenuState; onClose: () => void }
   const engine = useEngine();
   const [activeSubmenu, setActiveSubmenu] = useState<string | null>("new");
   const n = menu.node;
+  const selection = useTreeSelection((s) => s.paths);
+  const multi = n.path !== "" && selection.length > 1 && selection.includes(n.path) ? selection : null;
   const isSil = n.type === "file" && n.name.endsWith(".sil");
   const isTest = n.type === "file" && /\.(test|spec)\.[cm]?[jt]sx?$/.test(n.name);
   const isDeploy = n.type === "file" && /silverDeploy-.*\.json$/.test(n.name);
@@ -647,7 +897,7 @@ function ContextMenu({ menu, onClose }: { menu: MenuState; onClose: () => void }
         icon: <Trash2 size={13} />,
         danger: true,
         run: async () => {
-          if (await confirmDialog(`Delete ${n.path}?`, { title: "Delete Resource", confirmLabel: "Delete", danger: true })) fm("remove", n.path);
+          await deletePaths(engine, [n.path]);
         }
       }
     );
@@ -688,6 +938,32 @@ function ContextMenu({ menu, onClose }: { menu: MenuState; onClose: () => void }
     });
   }
 
+  if (multi) {
+    entries.splice(0, entries.length,
+      {
+        id: "copy-paths",
+        label: "Copy Paths",
+        icon: <Copy size={13} />,
+        run: () => void copyText(multi.join("\n"))
+      },
+      {
+        id: "move",
+        label: "Move to folder…",
+        icon: <FolderPlus size={13} />,
+        run: () => void movePaths(engine, multi)
+      },
+      "sep",
+      {
+        id: "delete",
+        label: `Delete ${topLevelPaths(multi).length} items`,
+        shortcut: "Delete",
+        icon: <Trash2 size={13} />,
+        danger: true,
+        run: () => void deletePaths(engine, multi)
+      }
+    );
+  }
+
   const menuWidth = 196;
   const subWidth = 190;
   const x = Math.min(menu.x, Math.max(8, window.innerWidth - menuWidth - 16));
@@ -697,12 +973,16 @@ function ContextMenu({ menu, onClose }: { menu: MenuState; onClose: () => void }
   return (
     <ul
       role="menu"
-      aria-label={`Actions for ${n.name}`}
+      aria-label={multi ? `Actions for ${multi.length} selected items` : `Actions for ${n.name}`}
       className="fixed z-50 w-max min-w-[172px] max-w-[240px] rounded border border-border bg-bg-elev shadow-2xl py-0.5 text-[12px] select-none"
       style={{ left: x, top: y }}
       onClick={(e) => e.stopPropagation()}
     >
-      {n.path && (
+      {multi ? (
+        <li role="presentation" className="px-2.5 py-[3px] text-[12px] text-fg-muted border-b border-border/60 mb-0.5">
+          {multi.length} items selected
+        </li>
+      ) : n.path && (
         <li role="presentation" className="px-2.5 py-[3px] text-[12px] font-mono text-fg-muted border-b border-border/60 mb-0.5 truncate">
           {n.type === "dir" ? `📁 ${n.path}/` : n.path}
         </li>

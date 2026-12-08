@@ -6,8 +6,11 @@ import type { EnvironmentPlugin } from "@/plugins/environment";
 import { cliMismatch, cliVersionLabel, useEnv } from "@/store/env";
 import { ENVIRONMENTS, envOf, useIde } from "@/store/ide";
 import { OpSteps } from "@/shell/NodeOpProgress";
+import { isCustomNode, useNodeChoice } from "@/store/nodeChoice";
+import { ClusterCard } from "./ClusterCard";
 import { ExplorerCard } from "./ExplorerCard";
 import { MinerNotice } from "./MinerNotice";
+import { NodeChoiceSummary } from "./NodeChoiceCard";
 import { confirmDialog } from "@/utils/dialog";
 
 /** Eclipse "Servers"-style view: the environment and the node (start/stop/restart). Accounts and the wallet live in the Accounts view. */
@@ -27,6 +30,7 @@ export function ServersPanel() {
   const nodeOp = useEnv((s) => s.nodeOp);
   const cli = useEnv((s) => s.cli);
   const devKeysMissing = useEnv((s) => s.devKeysMissing);
+  const customNode = useNodeChoice((s) => isCustomNode(s.choice));
 
   return (
     <div className="text-xs">
@@ -127,6 +131,7 @@ export function ServersPanel() {
             {node?.lastError && <div className="text-warn break-words">{node.lastError}</div>}
             {node?.status && <Row k="status" v={node.status} />}
           </div>
+          <NodeChoiceSummary />
           {nodeOp && <div className="rounded border border-border bg-bg p-2"><OpSteps op={nodeOp} compact /></div>}
           {/* The node runs but was started from another project: this one cannot sign until it has its dev accounts. */}
           {target === "localnet" && node?.rpcReady && devKeysMissing && nodeBusy === null && (
@@ -171,6 +176,9 @@ export function ServersPanel() {
           {error && <div role="alert" className="text-error break-words">{error}</div>}
         </div>
       </section>
+
+      {/* Extra nodes only with your own rusty-kaspa: they run that same image next to the HardKAS node. */}
+      {customNode && <ClusterCard />}
 
       <ExplorerCard />
     </div>

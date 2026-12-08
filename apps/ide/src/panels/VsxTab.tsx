@@ -1,3 +1,4 @@
+import { BUILTIN_THEMES } from "@/editor/builtinThemes";
 import clsx from "clsx";
 import { Check, Download, Palette, Search, ShieldAlert, ToggleLeft, ToggleRight, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -61,6 +62,11 @@ export function VsxTab() {
           </label>
           <select id="vsx-color-theme" className="input" value={activeTheme ?? ""} onChange={(e) => void vsx.applyTheme(e.target.value || null)}>
             <option value="">HardKas dark (built in)</option>
+            {BUILTIN_THEMES.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.label} (built in)
+              </option>
+            ))}
             {themes.map((t) => (
               <option key={t.id} value={t.id}>
                 {t.label} · {t.ext.displayName}

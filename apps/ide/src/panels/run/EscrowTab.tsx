@@ -8,7 +8,9 @@ import { formatKas, useEnv } from "@/store/env";
 import { useIde } from "@/store/ide";
 import { escrowFromAnswer, escrowNextStep, newestEscrowsFirst, readEscrowRecordText, type EscrowRecordView } from "@/utils/escrowRecords";
 import { MinerNotice } from "../MinerNotice";
-import { CardAnswer, CommandCard, type Outcome } from "./CommandCard";
+import { ActionBar } from "./ActionBar";
+import { paletteQueryFor } from "./actionCatalog";
+import { CardAnswer, type Outcome } from "./CommandCard";
 import { ESCROW_CARDS } from "./cards";
 import { buildCommand, commandLine, failureText, readVerdict, resultRows } from "./commandSpec";
 
@@ -38,7 +40,6 @@ export function EscrowTab() {
   const engine = useEngine();
   const target = useIde((s) => s.target);
   const setTarget = useIde((s) => s.setTarget);
-  const node = useEnv((s) => s.node);
   const cli = useEnv((s) => s.cli);
 
   const [records, setRecords] = useState<EscrowRecordView[]>([]);
@@ -75,9 +76,14 @@ export function EscrowTab() {
     }
   }, []);
 
+  // Read again whenever the open workspace changes (the tab can be mounted before the workspace is bound, or
+  // stay mounted while another project is opened).
+  const workspaceRoot = useIde((s) => s.workspace?.root ?? null);
   useEffect(() => {
+    setSelected(null);
+    setStatus(null);
     void refresh();
-  }, [refresh]);
+  }, [refresh, workspaceRoot]);
 
   // The newest record is selected when nothing is, or when the selected one disappeared.
   useEffect(() => {
@@ -155,7 +161,8 @@ export function EscrowTab() {
           </span>
         </div>
       )}
-      {target === "localnet" && !node?.miner?.running && <MinerNotice compact />}
+      {/* Shown while the miner runs too: it says so, and has the button to stop it. */}
+      {target === "localnet" && <MinerNotice compact />}
 
       {/* ------------------------------------------------------------ the records */}
       <div className="space-y-2">
@@ -255,10 +262,16 @@ export function EscrowTab() {
           <div className="label !mb-0">Lifecycle</div>
           <div className="text-fg-muted mt-0.5 leading-snug">Create, fund, prepare a branch, sign as each required role, release, reconcile. Each step is the real command; a refusal shows its code and message. No password is typed here: an encrypted account signs in the terminal.</div>
         </div>
-        <CommandCard spec={CREATE} defaultOpen={records.length === 0} onOutcome={afterStep} />
-        {STEPS.map((s) => (
-          <CommandCard key={`${s.id}-${selected ?? ""}`} spec={s} preset={selected ? { id: selected, target: selected } : undefined} onOutcome={afterStep} />
-        ))}
+        <ActionBar
+          item={selected ? { key: selected, label: selected, preset: { id: selected, target: selected } } : null}
+          noun="escrow"
+          itemSpecs={STEPS}
+          otherSpecs={[CREATE]}
+          otherTitle="New escrow"
+          initialOpen={records.length === 0 ? CREATE.id : undefined}
+          paletteQuery={paletteQueryFor("escrow")}
+          onOutcome={afterStep}
+        />
       </div>
     </div>
   );

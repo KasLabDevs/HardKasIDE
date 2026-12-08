@@ -27,7 +27,6 @@ export function ContractGUI({ includeCovenants = true }: { includeCovenants?: bo
   const busy = useSilver((s) => s.busy);
   const error = useSilver((s) => s.error);
   const accounts = useEnv((s) => s.accounts);
-  const node = useEnv((s) => s.node);
   const cli = useEnv((s) => s.cli);
   const recordProblems = useSilver((s) => s.recordProblems);
   const target = useIde((s) => s.target);
@@ -133,7 +132,7 @@ export function ContractGUI({ includeCovenants = true }: { includeCovenants?: bo
       )}
 
       {/* Deploys and spends only confirm while blocks are mined; say so before the user sends one. */}
-      {target === "localnet" && (!node?.miner?.running || busy !== null) && <MinerNotice compact />}
+      {target === "localnet" && <MinerNotice compact />}
       {recordProblems.length > 0 && (
         <div role="status" className="rounded border border-warn/40 bg-warn/10 p-2 text-[12px] text-warn break-words">
           {recordProblems.length} record{recordProblems.length === 1 ? "" : "s"} under .hardkas/artifacts/silver could not be read as expected (see the Console). A newer HardKas CLI may have changed their format{cli ? `; the IDE was tested with ${cli.pinned}` : ""}.

@@ -481,7 +481,7 @@ export const TX_CARDS: ReadonlyArray<CommandSpec> = [
   {
     id: "tx-profile",
     title: "Profile an artifact",
-    summary: "Mass, fee and shape of a plan or signed transaction.",
+    summary: "Mass, fee and shape of a transaction plan (a signed transaction or a receipt is refused).",
     words: ["tx", "profile"],
     offline: true,
     fields: [{ id: "path", label: "Artifact", required: true, placeholder: ".hardkas/artifacts/…json", ...jsonFile }]

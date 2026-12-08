@@ -1,6 +1,7 @@
 import type * as Monaco from "monaco-editor";
 import { api } from "@/api/client";
 import { applyThemeToIde, clearGrammarSources, defineVsTheme, registerGrammarSource, registerSnippets, unregisterSnippets, unwireAllGrammars, wireGrammar } from "@/editor/textmate";
+import { applyBuiltinToEditor, applyBuiltinToIde, BUILTIN_THEMES, isBuiltinTheme } from "@/editor/builtinThemes";
 import { Plugin } from "@/engine/engine";
 import { useIde } from "@/store/ide";
 import { themeId, useVsx, type InstalledVsx, type VsxSearchHit } from "@/store/vsx";
@@ -26,6 +27,9 @@ export class VsxPlugin extends Plugin {
   }
 
   onActivation(): void {
+    // A built-in theme needs no extension and no editor: paint the IDE with it before anything else loads.
+    const saved = useVsx.getState().activeTheme;
+    if (isBuiltinTheme(saved)) void this.applyTheme(saved);
     void this.refresh()
       .then(() => this.applyAll())
       .catch((e: unknown) => useIde.getState().log("warn", `VS Code extensions were not loaded: ${e instanceof Error ? e.message : String(e)}`));
@@ -101,6 +105,15 @@ export class VsxPlugin extends Plugin {
     const monaco = this.monaco();
     const store = useVsx.getState();
     store.setActiveTheme(id);
+    // A theme that comes with the IDE: IDE colors right away, the editor when it is open.
+    const builtin = BUILTIN_THEMES.find((t) => t.id === id);
+    if (builtin) {
+      applyBuiltinToIde(builtin);
+      if (monaco) applyBuiltinToEditor(monaco, builtin);
+      this.emit("themeChanged", id);
+      return;
+    }
+    applyBuiltinToIde(null);
     if (!id) {
       monaco?.editor.setTheme("hardkas-dark");
       applyThemeToIde(null);

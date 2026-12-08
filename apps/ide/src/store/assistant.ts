@@ -1,3 +1,4 @@
+import { usePreferences } from "./preferences";
 import { create } from "zustand";
 import type { AssistantAuthStatus, AssistantConfigView, AssistantKeyCommands, AssistantKeyState } from "@/api/client";
 import {
@@ -379,5 +380,9 @@ export const useAssistant = create<AssistantState>((set, get) => ({
   setAuth: (auth) => set({ auth }),
   setMeta: (meta) => set({ meta }),
   setIncludeFile: (includeFile) => set({ includeFile }),
-  setSettingsOpen: (settingsOpen) => set({ settingsOpen })
+  // Model & provider settings live in the Preferences window (Tools > Assistant), not in a popup of the panel.
+  setSettingsOpen: (open) => {
+    if (open) usePreferences.getState().openPreferences("assistant");
+    set({ settingsOpen: false });
+  }
 }));

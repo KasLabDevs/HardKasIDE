@@ -56,6 +56,11 @@ export class EnvironmentPlugin extends Plugin {
     this.offs.push(
       this.on("deployRun", "transactionExecuted", () => void this.refreshAccounts()),
       this.on("console", "jobStarted", (job) => this.maybeAutoMine(job as { args?: string[] })),
+      this.on("console", "jobFinished", (result) => {
+        const r = result as { status?: string; result?: unknown; stderr?: string; job?: { id?: string; args?: string[] } };
+        if (r.job?.id) this.autoMineJobs.delete(r.job.id);
+        if (r.status === "failed") this.maybeMineForSync(r);
+      }),
       useIde.subscribe((s, prev) => {
         if (s.target !== prev.target) void this.refreshAccounts();
         // Trusting the folder is what lets the CLI run: read the CLI, the node and the accounts now, not on the next poll.
@@ -766,8 +771,61 @@ export class EnvironmentPlugin extends Plugin {
     const sends = args.includes("--wait") || (args[0] === "tx" && args[1] === "send");
     if (!sends || args[0] === "localnet") return;
     const account = env.accounts[0]?.name ?? "alice";
-    this.console().info(`Auto-mining: hardkas ${args.slice(0, 2).join(" ")} waits for a block, so a burst is mined to ${account}.`);
-    void this.mineBurst(account).catch(() => undefined); // the failure is in the store and the Console
+    this.console().info(`Auto-mining: hardkas ${args.slice(0, 2).join(" ")} waits for a block, so bursts are mined to ${account} while it waits.`);
+    const jobId = (job as { id?: string }).id;
+    if (jobId) this.autoMineJobs.add(jobId);
+    void this.autoMineWhileWaiting(jobId, account);
+  }
+
+  /**
+   * A local simnet node with no peers says it is not synced once a few minutes pass without a block, and then
+   * refuses every command that needs the chain state (NODE_NOT_SYNCED; seen live on an escrow fund and a plan after
+   * a pause). With auto-mining on, a burst is mined so the next try works. The command is not re-run: the person
+   * runs it again, so nothing is ever sent twice.
+   */
+  private maybeMineForSync(r: { result?: unknown; stderr?: string; job?: { args?: string[] } }): void {
+    const args = r.job?.args ?? [];
+    if (args[0] === "localnet") return;
+    const env = useEnv.getState();
+    if (!env.autoMine || useIde.getState().target !== "localnet" || env.minerBusy || env.nodeBusy || env.node?.miner?.running) return;
+    let text = r.stderr ?? "";
+    try {
+      text += JSON.stringify(r.result ?? "");
+    } catch {
+      // an unprintable result only means no match
+    }
+    if (!text.includes("NODE_NOT_SYNCED")) return;
+    const account = env.accounts[0]?.name ?? "alice";
+    this.console().info(`The local node had no recent block, so it said it is not synced. Mining a burst to ${account} now; run the command again when it ends.`);
+    void this.mineBurst(account).catch(() => undefined);
+  }
+
+  /** Jobs that wait for a block and are still running; jobFinished takes them out. */
+  private readonly autoMineJobs = new Set<string>();
+
+  /**
+   * The first burst usually ends before the command has planned, signed and sent its transaction (seen live: an
+   * escrow fund --wait sat its whole 120 s with no new block). So bursts go on, one at a time with a pause between
+   * them, while the command still waits; bounded, so a stuck command never keeps the miner going.
+   */
+  private async autoMineWhileWaiting(jobId: string | undefined, account: string): Promise<void> {
+    const MAX_BURSTS = 8;
+    for (let i = 0; i < MAX_BURSTS; i++) {
+      try {
+        await this.mineBurst(account);
+      } catch {
+        return; // the failure is in the store and the Console
+      }
+      if (!jobId) return;
+      await new Promise((r) => setTimeout(r, 3_000));
+      if (!this.autoMineJobs.has(jobId)) return;
+      const env = useEnv.getState();
+      if (!env.autoMine || useIde.getState().target !== "localnet" || env.nodeBusy || env.node?.miner?.running) {
+        this.autoMineJobs.delete(jobId);
+        return;
+      }
+    }
+    if (jobId) this.autoMineJobs.delete(jobId);
   }
 
   private async minerOp(kind: "start" | "stop" | "burst", run: () => Promise<void>): Promise<void> {

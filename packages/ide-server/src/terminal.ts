@@ -74,6 +74,28 @@ export function openTerminal(options: { cwd?: string; cols?: number; rows?: numb
   return session;
 }
 
+/**
+ * A shell inside a node's container (OpenShift's pod "Terminal"): `docker exec -it <container>` with bash when the image
+ * has it, else sh. The caller checks the name is the HardKAS node or one of the IDE's extra nodes.
+ */
+export function openContainerTerminal(options: { container: string; cols?: number; rows?: number }): TerminalSession {
+  const docker = process.platform === "win32" ? "docker.exe" : "docker";
+  const args = ["exec", "-it", "-e", "TERM=xterm-256color", options.container, "sh", "-c", "if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi"];
+  const id = newSessionId();
+  const proc = pty.spawn(docker, args, {
+    name: "xterm-256color",
+    cols: options.cols ?? 100,
+    rows: options.rows ?? 30,
+    cwd: process.cwd(),
+    env: { ...process.env, TERM: "xterm-256color" } as Record<string, string>
+  });
+  const line = `docker exec -it ${options.container} sh`;
+  const session: TerminalSession = { id, pty: proc, shell: line, cwd: options.container, startedAt: new Date().toISOString(), commandLine: line, stopped: false };
+  sessions.set(id, session);
+  proc.onExit(() => sessions.delete(id));
+  return session;
+}
+
 export async function openScriptTerminal(options: {
   pkgDir?: string;
   script: string;

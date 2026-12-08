@@ -6,8 +6,10 @@ import type { EnvironmentPlugin } from "@/plugins/environment";
 import type { PlanOutcome, RunPlugin, SendOutcome, SignOutcome, TxStatus } from "@/plugins/run";
 import { formatKas, useEnv } from "@/store/env";
 import { envOf, useIde } from "@/store/ide";
-import { CardGroup, CommandCard } from "./CommandCard";
+import { ItemActions } from "./ActionBar";
+import { paletteQueryFor } from "./actionCatalog";
 import { PSKT_CARDS, TX_CARDS } from "./cards";
+import { useFileItems, useTxItems } from "./items";
 import { psktSupport } from "./commandSpec";
 
 /** L1 payments: plan, sign and send between the project's accounts, then the tools to read what was made. */
@@ -226,7 +228,7 @@ export function PaymentsTab() {
       </div>
 
       <div className="border-t border-border pt-3">
-        <CardGroup title="Read a transaction" note="What HardKAS knows about a payment, plan or receipt you already have." specs={TX_CARDS} />
+        <TxActions />
       </div>
       <div className="border-t border-border pt-3">
         <PsktGroup />
@@ -257,7 +259,7 @@ function PsktGroup() {
   }, [engine]);
 
   const none = support?.known === true && support.supported.length === 0;
-  const group = <CardGroup title="Partly signed transactions (PSKT)" note="Share one plan between several signers: export, inspect, merge, finalize, extract." specs={PSKT_CARDS} />;
+  const group = <PsktActions />;
   if (!none) return group;
   return (
     <div className="space-y-2" data-testid="pskt-unavailable">
@@ -273,8 +275,46 @@ function PsktGroup() {
           {showAnyway ? "Hide the commands" : "Show the commands anyway"}
         </button>
       </div>
-      {showAnyway && <div className="space-y-2">{PSKT_CARDS.map((s) => <CommandCard key={s.id} spec={s} />)}</div>}
+      {showAnyway && <PsktActions />}
     </div>
+  );
+}
+
+const TX_ON_FILE = ["tx-verify", "tx-profile"];
+/** A plan, signed transaction or receipt HardKAS wrote, and what can be read from it. */
+function TxActions() {
+  const items = useTxItems();
+  return (
+    <ItemActions
+      title="Read a transaction"
+      note="What HardKAS knows about a payment, plan or receipt you already have."
+      noun="artifact"
+      empty="No transaction artifact yet: send a payment above."
+      items={items}
+      itemSpecs={TX_CARDS.filter((s) => TX_ON_FILE.includes(s.id))}
+      otherSpecs={TX_CARDS.filter((s) => !TX_ON_FILE.includes(s.id))}
+      otherTitle="By transaction id, or two artifacts"
+      paletteQuery={paletteQueryFor("payments")}
+    />
+  );
+}
+
+const PSKT_ON_SESSION = ["pskt-inspect", "pskt-verify", "pskt-finalize", "pskt-extract"];
+const PSKT_FILE_RE = /\.pskt\.json$/;
+const PSKT_FIELDS = ["session"];
+function PsktActions() {
+  const items = useFileItems(PSKT_FILE_RE, PSKT_FIELDS);
+  return (
+    <ItemActions
+      title="Partly signed transactions (PSKT)"
+      note="Share one plan between several signers: export, inspect, merge, finalize, extract."
+      noun="session"
+      empty="No PSKT session file yet (.pskt.json): export one from a plan."
+      items={items}
+      itemSpecs={PSKT_CARDS.filter((s) => PSKT_ON_SESSION.includes(s.id))}
+      otherSpecs={PSKT_CARDS.filter((s) => !PSKT_ON_SESSION.includes(s.id))}
+      otherTitle="Export, merge, capabilities"
+    />
   );
 }
 

@@ -1,3 +1,4 @@
+import { useWorkbenchPrefs } from "@/store/workbenchPrefs";
 import clsx from "clsx";
 import {
   AlertTriangle,
@@ -53,7 +54,7 @@ export function CompilePanel() {
   const [selected, setSelected] = useState<string>("");
   const [argsJson, setArgsJson] = useState<string>("");
   const [argsLoadedFor, setArgsLoadedFor] = useState<string>("");
-  const [autoCompile, setAutoCompile] = useState(compiler.autoCompile);
+  const autoCompile = useWorkbenchPrefs((s) => s.autoCompile);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<CompilationResult | null>(() => compiler.getLastResult());
   const [toolBusy, setToolBusy] = useState<string | null>(null);
@@ -229,10 +230,7 @@ export function CompilePanel() {
     }
   };
 
-  const toggleAuto = (v: boolean) => {
-    setAutoCompile(v);
-    compiler.setAutoCompile(v);
-  };
+  const toggleAuto = (v: boolean) => compiler.setAutoCompile(v);
 
   const runTool = async (name: "audit" | "preflight" | "doctor" | "fuzz") => {
     if (name !== "doctor" && !currentSil) return;
